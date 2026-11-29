@@ -35,7 +35,12 @@ def _normalize_board_entry(raw: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "train_number": raw.get("train_number") or raw.get("number"),
-        "train_name": raw.get("train_name") or raw.get("name"),
+        "train_name": raw.get("extended_train_name") or raw.get("train_name") or raw.get("name"),
+        "short_train_name": raw.get("train_name") or raw.get("name"),
+        "source_station_code": raw.get("source_station_code"),
+        "source_station_name": raw.get("source_station_name"),
+        "destination_station_code": raw.get("destination_station_code"),
+        "destination_station_name": raw.get("destination_station_name"),
         "event_type": raw.get("event_type") or raw.get("type") or raw.get("movement_type") or raw.get("stop_type"),
         "scheduled_time": (
             raw.get("scheduled_time")

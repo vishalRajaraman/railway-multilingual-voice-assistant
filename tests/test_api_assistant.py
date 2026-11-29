@@ -8,8 +8,10 @@ import httpx
 import pytest
 
 import speech_to_text
+from orchestration.config import OrchestratorSettings
 from orchestration.engine import OrchestratorResponse
-from speech.tts import TTSResult
+from speech.translate import SarvamTranslateClient, prepare_station_name_for_translation
+from speech.tts import TTSResult, clean_text_for_speech
 
 
 @pytest.mark.asyncio
@@ -77,3 +79,52 @@ async def test_10_end_to_end_voice_pipeline_chat_and_sarvam_tts():
     assert data["audio_mime_type"] == "audio/wav"
     assert data["tts_error"] is None
     assert "22668" in data["response"]
+
+
+def test_clean_text_for_speech_multilingual_and_sentence_trim():
+    raw = "**KSR Bengaluru (SBC)** → கோயம்புத்தூர் Jn. (CBE) ◌।"
+    cleaned = clean_text_for_speech(raw)
+    assert "**" not in cleaned
+    assert "(SBC)" not in cleaned
+    assert "(CBE)" not in cleaned
+    assert "\u25cc" not in cleaned
+    assert "Junction" in cleaned
+    assert " to " in cleaned
+
+    long_text = ("Train 22668 departs at 7:30 PM. " * 25).strip()
+    trimmed = clean_text_for_speech(long_text, max_chars=500)
+    assert len(trimmed) <= 500
+    assert trimmed.endswith(".")
+
+
+@pytest.mark.asyncio
+async def test_sarvam_translate_client_caches_and_localizes_stations():
+    assert prepare_station_name_for_translation("YESVANTPUR JN.") == "Yesvantpur Junction"
+    assert prepare_station_name_for_translation("BENGALURU CANT.") == "Bengaluru Cantonment"
+
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"translated_text": "யேசுந்தன்புர் சந்திப்பு"})
+
+    client = SarvamTranslateClient(
+        OrchestratorSettings(sarvam_api_key="test-key"),
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        first = await client.localize_stations(
+            [{"station_code": "YPR", "station_name": "YESVANTPUR JN."}],
+            target_language_code="ta-IN",
+        )
+        second = await client.localize_stations(
+            [{"station_code": "YPR", "station_name": "YESVANTPUR JN."}],
+            target_language_code="ta-IN",
+        )
+    finally:
+        await client.aclose()
+
+    assert calls == 1  # Second call served from cache
+    assert first[0]["localized_name"] == "யேசுந்தன்புர் சந்திப்பு"
+    assert second[0]["localized_name"] == "யேசுந்தன்புர் சந்திப்பு"

@@ -45,7 +45,7 @@ class OrchestratorSettings:
     railway_origin_station: str = "CBE"
     railway_timezone: str = "Asia/Kolkata"
     platform_freshness_seconds: int = 30
-    session_ttl_seconds: int = 1800
+    session_ttl_seconds: int = 180
     max_tool_iterations: int = 6
     cors_origins: tuple[str, ...] = ("http://127.0.0.1:8000", "http://localhost:8000")
 
@@ -113,7 +113,7 @@ class OrchestratorSettings:
             platform_freshness_seconds=_parse_int(
                 os.getenv("PLATFORM_FRESHNESS_SECONDS"), 30
             ),
-            session_ttl_seconds=_parse_int(os.getenv("SESSION_TTL_SECONDS"), 1800),
+            session_ttl_seconds=_parse_int(os.getenv("SESSION_TTL_SECONDS"), 180),
             max_tool_iterations=_parse_int(os.getenv("MAX_TOOL_ITERATIONS"), 6),
             cors_origins=cors_origins,
         )

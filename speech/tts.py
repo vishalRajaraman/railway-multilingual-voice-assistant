@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +48,31 @@ class TTSResult:
     audio_base64: str
     mime_type: str = "audio/wav"
     language_code: str = "en-IN"
+
+
+def clean_text_for_speech(text: str, *, max_chars: int = 500) -> str:
+    """Strip markdown, station-code brackets, list numbers, and stray symbols for natural multilingual TTS."""
+    cleaned = (text or "").replace("→", " to ").replace("≈", "about ").replace("\u25cc", "")
+    cleaned = re.sub(r"\s*\([A-Z0-9]{2,6}\)", "", cleaned)
+    cleaned = re.sub(r"(?:^|\n)\s*\d+[.)]\s+", " ", cleaned)
+    cleaned = re.sub(r"\bJn\.?", "Junction", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bEXP\b", "Express", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bSF\b", "Superfast", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bSPL\b", "Special", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[*_`#>]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    if len(cleaned) <= max_chars:
+        return cleaned
+
+    # Trim at the last complete sentence boundary within max_chars (supports '.' and Indic danda '।')
+    window = cleaned[:max_chars]
+    for sep in (". ", "। ", "? ", "! "):
+        idx = window.rfind(sep)
+        if idx >= max_chars // 2:
+            return window[: idx + 1].strip()
+    last_space = window.rfind(" ")
+    return (window[:last_space] if last_space > 0 else window).strip()
 
 
 def normalize_tts_language(language_code: str | None) -> str:
@@ -100,12 +126,10 @@ class SarvamTTSClient:
         if not self._settings.sarvam_api_key:
             raise SarvamTTSError("MISSING_SARVAM_KEY", "Sarvam API key is not configured.")
 
-        cleaned = (text or "").strip()
-        if not cleaned:
+        chunk = clean_text_for_speech(text, max_chars=500)
+        if not chunk:
             raise SarvamTTSError("EMPTY_TEXT", "Cannot synthesize empty text.")
 
-        # Sarvam TTS accepts up to ~500 characters per input chunk cleanly
-        chunk = cleaned[:500]
         target_lang = normalize_tts_language(language_code)
 
         payload: dict[str, Any] = {

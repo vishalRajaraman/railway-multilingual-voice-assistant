@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -12,7 +15,11 @@ from orchestration.engine import RailwayOrchestrator
 from orchestration.mcp_client import DiscoveredTool, MCPClientError
 from orchestration.nemotron_client import NemotronClient, NemotronClientError
 from orchestration.session_store import SessionStore
-from orchestration.validation import summarize_live_status_with_freshness
+from orchestration.validation import (
+    filter_trains_by_time_window,
+    resolve_station_selection_from_text,
+    summarize_live_status_with_freshness,
+)
 
 
 class FakeMCPClient:
@@ -86,10 +93,12 @@ async def test_1_basic_conversational_interaction_without_mcp_calls():
 
 @pytest.mark.asyncio
 async def test_2_and_3_multiple_train_options_ask_dont_auto_pick():
+    fixed_now = datetime(2026, 11, 29, 14, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    today_ist = "2026-11-29"
     trains = [
-        {"train_number": "16618", "train_name": "Rameswaram Express", "departure_time": "19:45"},
-        {"train_number": "22668", "train_name": "Nagercoil SF Express", "departure_time": "20:30"},
-        {"train_number": "16322", "train_name": "Madurai Express", "departure_time": "22:15"},
+        {"train_number": "16618", "train_name": "Rameswaram Express", "departure_time": "15:00"},
+        {"train_number": "22668", "train_name": "Nagercoil SF Express", "departure_time": "16:00"},
+        {"train_number": "16322", "train_name": "Madurai Express", "departure_time": "17:00"},
     ]
     mcp = FakeMCPClient(
         {
@@ -112,7 +121,7 @@ async def test_2_and_3_multiple_train_options_ask_dont_auto_pick():
                                     "type": "function",
                                     "function": {
                                         "name": "search_trains_between_stations",
-                                        "arguments": '{"from_station": "CBE", "to_station": "MDU", "journey_date": "2026-11-29"}',
+                                        "arguments": f'{{"from_station": "CBE", "to_station": "MDU", "journey_date": "{today_ist}"}}',
                                     },
                                 }
                             ],
@@ -140,10 +149,12 @@ async def test_2_and_3_multiple_train_options_ask_dont_auto_pick():
         session_store=store,
     )
     try:
-        res = await orch.handle_message(
-            session_id="s-multi",
-            message="Find trains from Coimbatore to Madurai.",
-        )
+        with patch("orchestration.engine.datetime") as mock_dt:
+            mock_dt.now.return_value = fixed_now
+            res = await orch.handle_message(
+                session_id="s-multi",
+                message="Find trains from Coimbatore to Madurai.",
+            )
     finally:
         await nemotron.aclose()
 
@@ -352,3 +363,290 @@ async def test_9_graceful_error_handling_for_nvidia_and_mcp_and_invalid_args():
 
     assert "temporarily unavailable" in res.response.lower()
     assert res.data is not None and res.data["type"] == "error"
+
+
+def test_11_time_window_filter_past_1h_to_future_5h():
+    tz = ZoneInfo("Asia/Kolkata")
+    now = datetime(2026, 11, 29, 14, 0, tzinfo=tz)
+    trains = [
+        {"train_number": "10001", "departure_time": "12:30"},  # > 1h past -> excluded
+        {"train_number": "10002", "departure_time": "13:30"},  # within past 1h -> window
+        {"train_number": "10003", "departure_time": "18:30"},  # within future 5h -> window
+        {"train_number": "10004", "departure_time": "20:00"},  # > 5h future -> later
+    ]
+    buckets = filter_trains_by_time_window(
+        trains, now_ist=now, journey_date="2026-11-29", timezone_name="Asia/Kolkata"
+    )
+    assert [t["train_number"] for t in buckets["past_trains"]] == ["10001"]
+    assert [t["train_number"] for t in buckets["window_trains"]] == ["10002", "10003"]
+    assert [t["train_number"] for t in buckets["later_trains"]] == ["10004"]
+
+
+@pytest.mark.asyncio
+async def test_12_no_trains_available_fallback():
+    mcp = FakeMCPClient(
+        {
+            "search_trains_between_stations": {
+                "status": "success",
+                "data": {"trains": []},
+            }
+        }
+    )
+    nemotron = make_nemotron_mock(
+        [
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_none",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "search_trains_between_stations",
+                                        "arguments": '{"from_station": "CBE", "to_station": "MAS"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "No direct trains are available from Coimbatore to Chennai today. Please check the station enquiry counter.",
+                        }
+                    }
+                ]
+            },
+        ]
+    )
+    orch = RailwayOrchestrator(
+        OrchestratorSettings(),
+        nemotron=nemotron,
+        mcp_client=mcp,  # type: ignore[arg-type]
+        session_store=SessionStore(),
+    )
+    try:
+        res = await orch.handle_message(session_id="s-none", message="Trains to Chennai")
+    finally:
+        await nemotron.aclose()
+
+    assert res.data is not None and res.data["type"] == "no_trains"
+    assert "no direct trains" in res.response.lower()
+
+
+def test_13_en_route_train_exposes_location_eta_and_expected_platform():
+    summary = summarize_live_status_with_freshness(
+        {
+            "status": "success",
+            "data": {
+                "train_number": "12678",
+                "train_name": "Ernakulam Intercity",
+                "status": "RUNNING",
+                "status_text": "Running 10 mins late",
+                "current_station_code": "PTJ",
+                "current_station_name": "Podanur Junction",
+                "approaching_station_code": "CBE",
+                "approaching_station_name": "Coimbatore Junction",
+                "delay_minutes": 10,
+                "kiosk_station": {
+                    "station_code": "CBE",
+                    "station_found": True,
+                    "stop": {
+                        "eta": "2026-11-29T16:40:00+05:30",
+                        "etd": "2026-11-29T16:45:00+05:30",
+                        "has_arrived": False,
+                        "has_departed": False,
+                    },
+                    "platform_validation": {
+                        "platform_number": "2",
+                        "platform_classification": "EXPECTED",
+                        "is_within_freshness_target": True,
+                        "source_age_seconds": 12.0,
+                        "train_stops_at_station": True,
+                        "explanation_code": "PLATFORM_EXPECTED_WITHIN_TARGET",
+                    },
+                },
+            },
+        }
+    )
+    assert summary["train_location_state"] == "EN_ROUTE_TO_STATION"
+    assert summary["current_station_name"] == "Podanur Junction"
+    assert summary["kiosk_eta"] == "2026-11-29T16:40:00+05:30"
+    assert summary["platform_number"] == "2"
+    assert summary["is_platform_fresh"] is True
+
+
+@pytest.mark.asyncio
+async def test_14_non_english_language_enforced_if_nemotron_slips_into_english():
+    mcp = FakeMCPClient()
+    # Turn 1: Nemotron slips into English even though passenger asked in Hindi;
+    # Turn 2: Rewrite pass translates it into Hindi.
+    nemotron = make_nemotron_mock(
+        [
+            {"choices": [{"message": {"role": "assistant", "content": "How can I help you today?"}}]},
+            {"choices": [{"message": {"role": "assistant", "content": "आज मैं आपकी क्या मदद कर सकता हूँ?"}}]},
+        ]
+    )
+    orch = RailwayOrchestrator(
+        OrchestratorSettings(),
+        nemotron=nemotron,
+        mcp_client=mcp,  # type: ignore[arg-type]
+        session_store=SessionStore(),
+    )
+    try:
+        res = await orch.handle_message(
+            session_id="s-hi-enforce",
+            message="नमस्ते",
+            language_code="hi-IN",
+        )
+    finally:
+        await nemotron.aclose()
+
+    assert res.language_code == "hi-IN"
+    assert "मदद" in res.spoken_response
+
+
+def test_15_candidate_stations_followup_resolution():
+    candidates = [
+        {"station_code": "SBC", "station_name": "KSR BENGALURU"},
+        {"station_code": "YPR", "station_name": "YESVANTPUR JN"},
+    ]
+    assert resolve_station_selection_from_text("the second one", candidates)["station_code"] == "YPR"
+    assert resolve_station_selection_from_text("Yesvantpur", candidates)["station_code"] == "YPR"
+    assert resolve_station_selection_from_text("SBC", candidates)["station_code"] == "SBC"
+
+
+@pytest.mark.asyncio
+async def test_16_midnight_wraparound_includes_early_morning_next_day_trains():
+    fixed_now = datetime(2026, 11, 29, 23, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+
+    def route_handler(args: dict[str, Any]) -> dict[str, Any]:
+        if args["journey_date"] == "2026-11-29":
+            return {
+                "status": "success",
+                "data": {"trains": [{"train_number": "11111", "train_name": "Late Night", "departure_time": "23:30"}]},
+            }
+        return {
+            "status": "success",
+            "data": {"trains": [{"train_number": "22222", "train_name": "Early Morning", "departure_time": "01:30"}]},
+        }
+
+    mcp = FakeMCPClient({"search_trains_between_stations": route_handler})
+    nemotron = make_nemotron_mock(
+        [
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_m",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "search_trains_between_stations",
+                                        "arguments": '{"from_station": "CBE", "to_station": "MDU", "journey_date": "2026-11-29"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            {"choices": [{"message": {"role": "assistant", "content": "Found two trains."}}]},
+        ]
+    )
+    orch = RailwayOrchestrator(
+        OrchestratorSettings(),
+        nemotron=nemotron,
+        mcp_client=mcp,  # type: ignore[arg-type]
+        session_store=SessionStore(),
+    )
+    try:
+        with patch("orchestration.engine.datetime") as mock_dt:
+            mock_dt.now.return_value = fixed_now
+            res = await orch.handle_message(session_id="s-mid", message="Trains to Madurai")
+    finally:
+        await nemotron.aclose()
+
+    assert res.data is not None
+    train_nums = [t["train_number"] for t in res.data["trains"]]
+    assert train_nums == ["11111", "22222"]
+
+
+@pytest.mark.asyncio
+async def test_17_specific_station_selection_excludes_other_city_stations():
+    store = SessionStore()
+    sess = store.get_or_create("s-ypr")
+    sess.destination_station = "YPR"
+    sess.conversation_stage = "destination_selected"
+
+    captured_args: list[dict[str, Any]] = []
+
+    def route_handler(args: dict[str, Any]) -> dict[str, Any]:
+        captured_args.append(args)
+        return {
+            "status": "success",
+            "data": {
+                "trains": [
+                    {
+                        "train_number": "22666",
+                        "train_name": "KSR Bengaluru Uday Express",
+                        "to_station": "SBC",
+                        "departure_time": "05:45",
+                    }
+                ]
+            },
+        }
+
+    mcp = FakeMCPClient({"search_trains_between_stations": route_handler})
+    nemotron = make_nemotron_mock(
+        [
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_ypr",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "search_trains_between_stations",
+                                        "arguments": '{"from_station": "CBE", "to_station": "YPR", "journey_date": "2026-11-30", "match": "city"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            {"choices": [{"message": {"role": "assistant", "content": "No direct trains to YPR."}}]},
+        ]
+    )
+    orch = RailwayOrchestrator(
+        OrchestratorSettings(),
+        nemotron=nemotron,
+        mcp_client=mcp,  # type: ignore[arg-type]
+        session_store=store,
+    )
+    try:
+        res = await orch.handle_message(session_id="s-ypr", message="Yesvantpur Junction")
+    finally:
+        await nemotron.aclose()
+
+    assert captured_args[0]["match"] == "station"
+    assert res.requires_clarification is True
+    assert res.data is not None and res.data["type"] == "nearby_station_offer"
+    assert res.data["nearby_stations"] == ["SBC"]
+
+    # Confirming "yes" reveals the nearby SBC train options
+    res2 = await orch.handle_message(session_id="s-ypr", message="Yes")
+    assert res2.data is not None and res2.data["type"] == "train_options"
+    assert res2.data["trains"][0]["train_number"] == "22666"

@@ -6,14 +6,7 @@ from typing import Any
 
 import requests
 from dotenv import load_dotenv
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    stream=sys.stdout,
-)
-logger = logging.getLogger(__name__)
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,7 +17,15 @@ from orchestration.engine import RailwayOrchestrator
 from orchestration.mcp_client import RailwayMCPClient
 from orchestration.nemotron_client import NemotronClient
 from orchestration.session_store import SessionStore
+from speech.translate import SarvamTranslateClient
 from speech.tts import SarvamTTSClient, SarvamTTSError
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    stream=sys.stdout,
+)
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
@@ -35,15 +36,18 @@ orchestrator_settings = OrchestratorSettings.from_env(load_dotenv_file=False)
 session_store = SessionStore(
     ttl_seconds=orchestrator_settings.session_ttl_seconds,
     default_origin=orchestrator_settings.railway_origin_station,
+    persist_path=".session_store.json",
 )
 nemotron_client = NemotronClient(orchestrator_settings)
 mcp_client = RailwayMCPClient(orchestrator_settings)
 tts_client = SarvamTTSClient(orchestrator_settings)
+translate_client = SarvamTranslateClient(orchestrator_settings)
 orchestrator = RailwayOrchestrator(
     orchestrator_settings,
     nemotron=nemotron_client,
     mcp_client=mcp_client,
     session_store=session_store,
+    translate_client=translate_client,
 )
 
 
@@ -54,6 +58,7 @@ async def lifespan(_app: FastAPI):
     finally:
         await nemotron_client.aclose()
         await tts_client.aclose()
+        await translate_client.aclose()
 
 
 app = FastAPI(title="Railway Station Passenger Support", lifespan=lifespan)
@@ -104,7 +109,10 @@ async def health() -> dict[str, Any]:
 
 
 @app.post("/api/transcribe")
-async def transcribe(audio: UploadFile = File(...)):
+async def transcribe(
+    audio: UploadFile = File(...),
+    language_code: str | None = Form(default=None),
+):
     if not SARVAM_API_KEY:
         raise HTTPException(
             status_code=500,
@@ -124,6 +132,8 @@ async def transcribe(audio: UploadFile = File(...)):
         )
     }
     data = {"model": "saaras:v4", "mode": "transcribe"}
+    if language_code and language_code.strip() and language_code.strip().lower() != "auto":
+        data["language_code"] = language_code.strip()
     headers = {"api-subscription-key": SARVAM_API_KEY}
 
     try:
@@ -173,10 +183,13 @@ async def chat(request: ChatRequest) -> dict[str, Any]:
     audio_mime_type: str | None = None
     tts_error: str | None = None
 
-    if request.synthesize_speech and result.response:
+    spoken_text = result.spoken_response or result.response
+    display_text = result.display_response or result.response
+
+    if request.synthesize_speech and spoken_text:
         try:
             tts = await tts_client.synthesize(
-                text=result.response,
+                text=spoken_text,
                 language_code=result.language_code,
             )
             audio_base64 = tts.audio_base64
@@ -184,9 +197,13 @@ async def chat(request: ChatRequest) -> dict[str, Any]:
         except SarvamTTSError as exc:
             tts_error = exc.message
 
+    short_lang = (result.language_code or "en").split("-")[0].lower()
     return {
         "session_id": result.session_id,
-        "response": result.response,
+        "response": display_text,
+        "display_response": display_text,
+        "spoken_response": spoken_text,
+        "language": short_lang,
         "language_code": result.language_code,
         "requires_clarification": result.requires_clarification,
         "data": result.data,

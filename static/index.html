@@ -1,167 +1,117 @@
 <!doctype html>
 <html lang="en">
-    <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Railway Voice Assistant — Speech Test</title>
-        <link rel="stylesheet" href="/static/styles.css" />
-    </head>
-    <body>
-        <main class="app-shell">
-            <header class="topbar">
-                <div class="brand-mark" aria-hidden="true">R</div>
 
-                <div>
-                    <p class="eyebrow">RAILWAY VOICE ASSISTANT</p>
-                    <h1>Speak. We’ll listen.</h1>
-                </div>
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Railway Voice Assistant — Speech Test</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+</head>
 
-                <span class="phase-tag">VOICE TEST</span>
-            </header>
+<body>
+    <main class="app-shell">
+        <section class="hero">
+            <h2>How can we help with your train?</h2>
 
-            <section class="hero">
-                <p class="eyebrow">INDIAN LANGUAGE SPEECH RECOGNITION</p>
+            <p class="intro">
+                Ask your question in your language. Speak naturally, just as
+                you would ask a railway staff member. This Demo is Based off only from CBE junction as set.
+            </p>
 
-                <h2>How can we help with your train?</h2>
+            <div class="language-note">
+                <span class="language-dot"></span>
+                Tamil · Hindi · Telugu · Bengali · Kannada · Malayalam · and
+                more
+            </div>
 
-                <p class="intro">
-                    Ask your question in your language. Speak naturally, just as
-                    you would ask a railway staff member.
+            <div class="recorder">
+                <button id="resetSessionButton" class="copy-button refresh-btn" type="button">
+                    Refresh
+                </button>
+
+                <button id="recordButton" class="record-button" type="button" aria-label="Start recording">
+                    <span class="mic-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" role="img">
+                            <rect x="9" y="2.5" width="6" height="12" rx="3"></rect>
+                            <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M9 21.5h6"></path>
+                        </svg>
+                    </span>
+                </button>
+
+                <p id="recordLabel" class="record-label">Tap to speak</p>
+
+                <p id="timer" class="timer">
+                    Your recording can be up to 20 seconds
                 </p>
 
-                <div class="language-note">
-                    <span class="language-dot"></span>
-                    Tamil · Hindi · Telugu · Bengali · Kannada · Malayalam · and
-                    more
+                <div class="recording-indicator" id="recordingIndicator">
+                    <span></span> Listening
+                </div>
+            </div>
+
+            <div class="status-line" id="status" role="status" aria-live="polite">
+                <span class="status-dot"></span>
+                Ready when you are
+            </div>
+        </section>
+
+        <section class="result-card" aria-labelledby="resultHeading">
+            <div class="result-header">
+                <div>
+                    <p class="eyebrow">SARVAM SAARAS V4</p>
+                    <h3 id="resultHeading">Recognised speech</h3>
                 </div>
 
-                <div class="recorder">
-                    <button
-                        id="recordButton"
-                        class="record-button"
-                        type="button"
-                        aria-label="Start recording"
-                    >
-                        <span class="mic-icon" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" role="img">
-                                <rect
-                                    x="9"
-                                    y="2.5"
-                                    width="6"
-                                    height="12"
-                                    rx="3"
-                                ></rect>
-                                <path
-                                    d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M9 21.5h6"
-                                ></path>
-                            </svg>
-                        </span>
-                    </button>
+                <span class="result-state" id="resultState"> WAITING </span>
+            </div>
 
-                    <p id="recordLabel" class="record-label">Tap to speak</p>
+            <div id="transcript" class="transcript empty">
+                Your recognised words will appear here.
+            </div>
 
-                    <p id="timer" class="timer">
-                        Your recording can be up to 20 seconds
-                    </p>
-
-                    <div class="recording-indicator" id="recordingIndicator">
-                        <span></span> Listening
-                    </div>
+            <div class="result-meta">
+                <div>
+                    <span class="meta-label">Detected language</span>
+                    <strong id="language">—</strong>
                 </div>
 
-                <div
-                    class="status-line"
-                    id="status"
-                    role="status"
-                    aria-live="polite"
-                >
-                    <span class="status-dot"></span>
-                    Ready when you are
+                <div>
+                    <span class="meta-label">Language confidence</span>
+                    <strong id="confidence">—</strong>
                 </div>
-            </section>
+            </div>
+        </section>
 
-            <section class="result-card" aria-labelledby="resultHeading">
-                <div class="result-header">
-                    <div>
-                        <p class="eyebrow">SARVAM SAARAS V4</p>
-                        <h3 id="resultHeading">Recognised speech</h3>
-                    </div>
-
-                    <span class="result-state" id="resultState"> WAITING </span>
+        <section class="result-card assistant-card" aria-labelledby="assistantHeading">
+            <div class="result-header">
+                <div>
+                    <p class="eyebrow">NEMOTRON + RAILCORE MCP</p>
+                    <h3 id="assistantHeading">Railway assistant</h3>
                 </div>
 
-                <div id="transcript" class="transcript empty">
-                    Your recognised words will appear here.
+                <div class="assistant-actions">
+                    <span class="result-state" id="assistantState">READY</span>
                 </div>
+            </div>
 
-                <div class="result-meta">
-                    <div>
-                        <span class="meta-label">Detected language</span>
-                        <strong id="language">—</strong>
-                    </div>
+            <div id="assistantReply" class="transcript empty">
+                Tap the microphone and ask your railway question.
+            </div>
 
-                    <div>
-                        <span class="meta-label">Language confidence</span>
-                        <strong id="confidence">—</strong>
-                    </div>
-                </div>
+            <div id="assistantOptions" class="assistant-options" hidden></div>
 
-                <button
-                    id="copyButton"
-                    class="copy-button"
-                    type="button"
-                    disabled
-                >
-                    Copy transcript
-                </button>
-            </section>
+            <div class="audio-controls" id="audioControls" hidden>
+                <audio id="assistantAudio" controls></audio>
+            </div>
+        </section>
 
-            <section class="result-card assistant-card" aria-labelledby="assistantHeading">
-                <div class="result-header">
-                    <div>
-                        <p class="eyebrow">NEMOTRON + RAILCORE MCP</p>
-                        <h3 id="assistantHeading">Railway assistant</h3>
-                    </div>
+        <footer>
+            <span>Coimbatore Junction (CBE) · Voice &amp; Text Kiosk</span>
+            <span>Sarvam STT/TTS · Nemotron · RailCore MCP</span>
+        </footer>
+    </main>
 
-                    <div class="assistant-actions">
-                        <span class="result-state" id="assistantState">READY</span>
-                        <button id="resetSessionButton" class="copy-button compact-btn" type="button">
-                            New passenger
-                        </button>
-                    </div>
-                </div>
+    <script src="/static/app.js"></script>
+</body>
 
-                <div id="assistantReply" class="transcript empty">
-                    Ask a question by voice or type below (e.g. "Find trains from Coimbatore to Madurai").
-                </div>
-
-                <div id="assistantOptions" class="assistant-options" hidden></div>
-
-                <div class="audio-controls" id="audioControls" hidden>
-                    <audio id="assistantAudio" controls></audio>
-                </div>
-
-                <form id="followUpForm" class="followup-form">
-                    <input
-                        id="followUpInput"
-                        class="followup-input"
-                        type="text"
-                        placeholder="Type a follow-up (e.g. 'The second one' or 'Which platform?')"
-                        maxlength="500"
-                        autocomplete="off"
-                    />
-                    <button id="sendButton" class="copy-button send-btn" type="submit">
-                        Ask
-                    </button>
-                </form>
-            </section>
-
-            <footer>
-                <span>Coimbatore Junction (CBE) · Voice &amp; Text Kiosk</span>
-                <span>Sarvam STT/TTS · Nemotron · RailCore MCP</span>
-            </footer>
-        </main>
-
-        <script src="/static/app.js"></script>
-    </body>
 </html>
