@@ -1,4 +1,16 @@
 .env
+.env.*
+!.env.example
+*.pem
+*.key
 .venv/
 __pycache__/
+.pytest_cache/
 recording.wav
+manual_live_output.json
+.session_store.json
+AGENTS.md
+ARCHITECTURE.md
+NEXT_STEPS.md
+PROJECT_CONSTITUTION.md
+PROJECT_STATUS.md
