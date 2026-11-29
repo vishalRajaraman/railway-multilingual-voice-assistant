@@ -116,9 +116,49 @@
                 </button>
             </section>
 
+            <section class="result-card assistant-card" aria-labelledby="assistantHeading">
+                <div class="result-header">
+                    <div>
+                        <p class="eyebrow">NEMOTRON + RAILCORE MCP</p>
+                        <h3 id="assistantHeading">Railway assistant</h3>
+                    </div>
+
+                    <div class="assistant-actions">
+                        <span class="result-state" id="assistantState">READY</span>
+                        <button id="resetSessionButton" class="copy-button compact-btn" type="button">
+                            New passenger
+                        </button>
+                    </div>
+                </div>
+
+                <div id="assistantReply" class="transcript empty">
+                    Ask a question by voice or type below (e.g. "Find trains from Coimbatore to Madurai").
+                </div>
+
+                <div id="assistantOptions" class="assistant-options" hidden></div>
+
+                <div class="audio-controls" id="audioControls" hidden>
+                    <audio id="assistantAudio" controls></audio>
+                </div>
+
+                <form id="followUpForm" class="followup-form">
+                    <input
+                        id="followUpInput"
+                        class="followup-input"
+                        type="text"
+                        placeholder="Type a follow-up (e.g. 'The second one' or 'Which platform?')"
+                        maxlength="500"
+                        autocomplete="off"
+                    />
+                    <button id="sendButton" class="copy-button send-btn" type="submit">
+                        Ask
+                    </button>
+                </form>
+            </section>
+
             <footer>
-                <span>Prototype · Speech-to-text only</span>
-                <span>Audio is sent to Sarvam for transcription.</span>
+                <span>Coimbatore Junction (CBE) · Voice &amp; Text Kiosk</span>
+                <span>Sarvam STT/TTS · Nemotron · RailCore MCP</span>
             </footer>
         </main>
 

@@ -10,7 +10,23 @@ const confidenceLabel = document.getElementById("confidence");
 const resultState = document.getElementById("resultState");
 const copyButton = document.getElementById("copyButton");
 
+const assistantReply = document.getElementById("assistantReply");
+const assistantState = document.getElementById("assistantState");
+const assistantOptions = document.getElementById("assistantOptions");
+const audioControls = document.getElementById("audioControls");
+const assistantAudio = document.getElementById("assistantAudio");
+const followUpForm = document.getElementById("followUpForm");
+const followUpInput = document.getElementById("followUpInput");
+const sendButton = document.getElementById("sendButton");
+const resetSessionButton = document.getElementById("resetSessionButton");
+
 const MAX_SECONDS = 20;
+
+let sessionId =
+  (window.crypto?.randomUUID && window.crypto.randomUUID()) ||
+  `kiosk-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+let lastDetectedLanguage = null;
+let isSendingChat = false;
 
 let mediaRecorder = null;
 let chunks = [];
@@ -225,6 +241,11 @@ async function sendForTranscription(blob) {
     copyButton.disabled = !result.transcript;
 
     setStatus("Transcription complete.", "success");
+
+    if (result.transcript && result.transcript.trim()) {
+      lastDetectedLanguage = result.language_code || lastDetectedLanguage;
+      await sendToAssistant(result.transcript.trim(), lastDetectedLanguage);
+    }
   } catch (error) {
     resultState.textContent = "ERROR";
 
@@ -260,4 +281,130 @@ copyButton.addEventListener("click", async () => {
   } catch {
     setStatus("Could not copy the transcript in this browser.", "error");
   }
+});
+
+function renderAssistantOptions(data) {
+  assistantOptions.innerHTML = "";
+  if (!data) {
+    assistantOptions.hidden = true;
+    return;
+  }
+
+  const trains = data.type === "train_options" ? data.trains || [] : [];
+  if (trains.length > 0) {
+    trains.slice(0, 6).forEach((train, index) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "option-chip";
+      const dep = train.departure_time ? ` · Dep ${train.departure_time}` : "";
+      btn.textContent = `${index + 1}. ${train.train_number || ""} ${train.train_name || ""}${dep}`;
+      btn.addEventListener("click", () => {
+        if (!isSendingChat) {
+          sendToAssistant(
+            `Tell me about train ${train.train_number || index + 1}`,
+            lastDetectedLanguage,
+          );
+        }
+      });
+      assistantOptions.appendChild(btn);
+    });
+    assistantOptions.hidden = false;
+    return;
+  }
+
+  assistantOptions.hidden = true;
+}
+
+async function sendToAssistant(message, languageCode = null) {
+  const cleaned = (message || "").trim();
+  if (!cleaned || isSendingChat) return;
+
+  isSendingChat = true;
+  sendButton.disabled = true;
+  followUpInput.disabled = true;
+  assistantState.textContent = "THINKING";
+  setStatus("Checking railway information…", "busy");
+
+  try {
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: sessionId,
+        message: cleaned,
+        language_code: languageCode,
+        synthesize_speech: true,
+      }),
+    });
+
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload.detail || "Assistant request failed.");
+    }
+
+    sessionId = payload.session_id || sessionId;
+    assistantReply.textContent = payload.response || "No response received.";
+    assistantReply.classList.remove("empty");
+    const toolsText =
+      Array.isArray(payload.tools_used) && payload.tools_used.length > 0
+        ? ` · MCP: ${payload.tools_used.join(", ")}`
+        : " · MCP: none";
+    assistantState.textContent =
+      (payload.requires_clarification ? "CLARIFY" : "ANSWERED") + toolsText;
+
+    renderAssistantOptions(payload.data);
+
+    if (payload.audio_base64) {
+      const mime = payload.audio_mime_type || "audio/wav";
+      assistantAudio.src = `data:${mime};base64,${payload.audio_base64}`;
+      audioControls.hidden = false;
+      assistantAudio.play().catch(() => {});
+    } else {
+      audioControls.hidden = true;
+    }
+
+    setStatus("Response ready.", "success");
+  } catch (error) {
+    assistantState.textContent = "ERROR";
+    setStatus(error.message || "Could not reach assistant.", "error");
+  } finally {
+    isSendingChat = false;
+    sendButton.disabled = false;
+    followUpInput.disabled = false;
+  }
+}
+
+followUpForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = followUpInput.value.trim();
+  if (!text || isSendingChat) return;
+  followUpInput.value = "";
+  await sendToAssistant(text, lastDetectedLanguage);
+});
+
+resetSessionButton.addEventListener("click", async () => {
+  if (isSendingChat) return;
+  try {
+    await fetch("/api/session/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+  } catch {
+    // Ignore network errors on reset and rotate local session ID anyway
+  }
+  sessionId =
+    (window.crypto?.randomUUID && window.crypto.randomUUID()) ||
+    `kiosk-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  lastDetectedLanguage = null;
+  assistantReply.textContent =
+    'Ask a question by voice or type below (e.g. "Find trains from Coimbatore to Madurai").';
+  assistantReply.classList.add("empty");
+  assistantState.textContent = "READY";
+  assistantOptions.innerHTML = "";
+  assistantOptions.hidden = true;
+  audioControls.hidden = true;
+  assistantAudio.removeAttribute("src");
+  resetResult();
+  setStatus("Started a new passenger session.", "success");
 });

@@ -50,11 +50,9 @@ def create_mcp_server(
 
     @asynccontextmanager
     async def lifespan(_server: FastMCP[Any]) -> AsyncIterator[dict[str, Any]]:
-        try:
-            yield {"settings": cfg, "client": railcore_client}
-        finally:
-            if owns_client:
-                await railcore_client.aclose()
+        # In stateless_http=True mode, FastMCP enters/exits this lifespan per request,
+        # so we must NOT close the shared RailCoreClient here.
+        yield {"settings": cfg, "client": railcore_client}
 
     token_verifier = StaticBearerTokenVerifier(cfg.mcp_auth_token) if cfg.mcp_auth_token else None
     auth_settings = None

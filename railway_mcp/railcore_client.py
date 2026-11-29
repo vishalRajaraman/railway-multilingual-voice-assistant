@@ -92,9 +92,20 @@ class RailCoreClient:
             timeout=httpx.Timeout(settings.railcore_timeout_seconds),
             transport=transport,
         )
+        self._transport = transport
+
+    def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                base_url=self._settings.railcore_base_url,
+                timeout=httpx.Timeout(self._settings.railcore_timeout_seconds),
+                transport=self._transport,
+            )
+        return self._client
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if not self._client.is_closed:
+            await self._client.aclose()
 
     def clear_station_cache(self) -> None:
         self._station_cache.clear()
@@ -120,7 +131,8 @@ class RailCoreClient:
             started = time.monotonic()
 
             try:
-                response = await self._client.get(path, params=clean_params, headers=headers)
+                http_client = self._ensure_client()
+                response = await http_client.get(path, params=clean_params, headers=headers)
             except httpx.TimeoutException as exc:
                 last_error = RailCoreClientError(
                     code="UPSTREAM_TIMEOUT",
