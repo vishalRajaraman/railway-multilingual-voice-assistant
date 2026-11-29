@@ -94,7 +94,11 @@ def is_cancelled_status(status: Any, cancellation: Any = None) -> tuple[bool, bo
             return True, False
     elif isinstance(cancellation, dict):
         c_type = str(cancellation.get("type") or cancellation.get("status") or "").strip().lower().replace(" ", "_")
-        if cancellation.get("is_cancelled") is True or c_type in CANCELLED_STATES:
+        if (
+            cancellation.get("is_cancelled") is True
+            or cancellation.get("fully_cancelled") is True
+            or c_type in CANCELLED_STATES
+        ):
             return True, False
         if cancellation.get("is_partially_cancelled") is True or c_type in PARTIAL_CANCEL_STATES:
             return False, True
@@ -145,7 +149,7 @@ def validate_platform_evidence(
     """
     computed_age = compute_age_seconds(
         explicit_age_seconds=source_age_seconds,
-        timestamp_iso=upstream_reported_at or source_retrieved_at,
+        timestamp_iso=upstream_reported_at,
         now=now,
     )
 

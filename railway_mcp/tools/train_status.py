@@ -91,22 +91,31 @@ async def run_get_train_live_status(
         ).model_dump()
 
     payload = resp.payload
-    freshness = payload.get("freshness") if isinstance(payload.get("freshness"), dict) else {}
-    source_retrieved_at = freshness.get("retrieved_at") or payload.get("retrieved_at") or resp.retrieved_at
-    top_reported_at = freshness.get("last_reported_at") or payload.get("last_reported_at")
+    body = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    freshness = body.get("freshness") if isinstance(body.get("freshness"), dict) else {}
+    meta_freshness = meta.get("freshness") if isinstance(meta.get("freshness"), dict) else {}
+
+    source_retrieved_at = (
+        freshness.get("retrieved_at")
+        or meta_freshness.get("retrieved_at")
+        or body.get("retrieved_at")
+        or resp.retrieved_at
+    )
+    top_reported_at = freshness.get("last_reported_at") or body.get("last_reported_at")
     top_age = compute_age_seconds(
         explicit_age_seconds=freshness.get("age_seconds"),
-        timestamp_iso=top_reported_at or source_retrieved_at,
+        timestamp_iso=top_reported_at,
     )
 
-    raw_stations = payload.get("stations") if isinstance(payload.get("stations"), list) else []
+    raw_stations = body.get("stations") if isinstance(body.get("stations"), list) else []
     stations = [item for item in raw_stations if isinstance(item, dict)]
 
     origin_code = settings.railway_origin_station
     origin_entry = _find_station_entry(stations, origin_code)
 
     fully_cancelled, partially_cancelled = is_cancelled_status(
-        payload.get("status"), payload.get("cancellation")
+        body.get("status"), body.get("cancellation")
     )
 
     if origin_entry is not None:
@@ -125,7 +134,7 @@ async def run_get_train_live_status(
         )
     else:
         normalized_origin = None
-        station_diverted = bool(payload.get("is_diverted", False))
+        station_diverted = bool(body.get("is_diverted", False))
         platform_validation = validate_platform_evidence(
             platform_number=None,
             train_stops_at_station=False,
@@ -137,7 +146,7 @@ async def run_get_train_live_status(
             is_cancelled=fully_cancelled,
         )
 
-    any_diverted = station_diverted or bool(payload.get("is_diverted", False)) or any(
+    any_diverted = station_diverted or bool(body.get("is_diverted", False)) or any(
         bool(s.get("is_diverted", False)) for s in stations
     )
 
@@ -145,21 +154,21 @@ async def run_get_train_live_status(
         tool=tool_name,
         status="success",
         data={
-            "train_number": payload.get("train_number") or parsed.train_number,
-            "train_name": payload.get("train_name"),
-            "journey_date": payload.get("journey_date") or payload.get("date") or parsed.journey_date,
-            "status": payload.get("status"),
-            "status_text": payload.get("status_text"),
-            "cancellation": payload.get("cancellation"),
+            "train_number": body.get("train_number") or parsed.train_number,
+            "train_name": body.get("train_name"),
+            "journey_date": body.get("journey_date") or body.get("date") or parsed.journey_date,
+            "status": body.get("status"),
+            "status_text": body.get("status_text"),
+            "cancellation": body.get("cancellation"),
             "is_cancelled": fully_cancelled,
             "is_partially_cancelled": partially_cancelled,
             "is_diverted": any_diverted,
-            "official_notice": payload.get("official_notice"),
-            "current_station_code": payload.get("current_station_code"),
-            "next_station_code": payload.get("next_station_code"),
-            "approaching_station_code": payload.get("approaching_station_code"),
-            "delay_minutes": payload.get("delay_minutes"),
-            "confidence": payload.get("confidence"),
+            "official_notice": body.get("official_notice"),
+            "current_station_code": body.get("current_station_code"),
+            "next_station_code": body.get("next_station_code"),
+            "approaching_station_code": body.get("approaching_station_code"),
+            "delay_minutes": body.get("delay_minutes"),
+            "confidence": body.get("confidence"),
             "freshness": {
                 "state": freshness.get("state"),
                 "age_seconds": top_age,

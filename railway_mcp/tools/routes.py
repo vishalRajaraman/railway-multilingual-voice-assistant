@@ -28,8 +28,8 @@ def _normalize_train_candidate(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         "train_number": raw.get("train_number") or raw.get("number"),
         "train_name": raw.get("train_name") or raw.get("name"),
-        "from_station": raw.get("from_station") or raw.get("from"),
-        "to_station": raw.get("to_station") or raw.get("to"),
+        "from_station": raw.get("from_station_code") or raw.get("from_station") or raw.get("from"),
+        "to_station": raw.get("to_station_code") or raw.get("to_station") or raw.get("to"),
         "departure_time": raw.get("departure_time") or raw.get("std"),
         "arrival_time": raw.get("arrival_time") or raw.get("sta"),
         "duration_minutes": raw.get("duration_minutes"),
