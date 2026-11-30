@@ -1,0 +1,52 @@
+services:
+  mcp:
+    build: .
+    command: python -m railway_mcp.server
+    environment:
+      - RAILCORE_BASE_URL=${RAILCORE_BASE_URL:-https://ir.railcore.tech/v1}
+      - RAILCORE_KEY=${RAILCORE_KEY:-}
+      - RAILCORE_PLAN=${RAILCORE_PLAN:-free}
+      - RAILCORE_SIGNING_SECRET=${RAILCORE_SIGNING_SECRET:-}
+      - RAILCORE_TIMEOUT_SECONDS=${RAILCORE_TIMEOUT_SECONDS:-20}
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8001
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-}
+      - MCP_PUBLIC_URL=${MCP_PUBLIC_URL:-}
+      - RAILWAY_ORIGIN_STATION=${RAILWAY_ORIGIN_STATION:-CBE}
+      - RAILWAY_TIMEZONE=${RAILWAY_TIMEZONE:-Asia/Kolkata}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    expose:
+      - "8001"
+
+  web:
+    build: .
+    command: uvicorn speech_to_text:app --host 0.0.0.0 --port 8000
+    ports:
+      - "3000:8000"
+    environment:
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - SARVAM_TTS_MODEL=${SARVAM_TTS_MODEL:-bulbul:v3}
+      - SARVAM_TTS_SPEAKER=${SARVAM_TTS_SPEAKER:-priya}
+      - SARVAM_TTS_PACE=${SARVAM_TTS_PACE:-1.0}
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
+      - NVIDIA_BASE_URL=${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      - NVIDIA_MODEL=${NVIDIA_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}
+      - NVIDIA_TIMEOUT_SECONDS=${NVIDIA_TIMEOUT_SECONDS:-30}
+      - RAILCORE_BASE_URL=${RAILCORE_BASE_URL:-https://ir.railcore.tech/v1}
+      - RAILCORE_KEY=${RAILCORE_KEY:-}
+      - RAILCORE_PLAN=${RAILCORE_PLAN:-free}
+      - RAILCORE_SIGNING_SECRET=${RAILCORE_SIGNING_SECRET:-}
+      - RAILCORE_TIMEOUT_SECONDS=${RAILCORE_TIMEOUT_SECONDS:-20}
+      - RAILWAY_ORIGIN_STATION=${RAILWAY_ORIGIN_STATION:-CBE}
+      - RAILWAY_TIMEZONE=${RAILWAY_TIMEZONE:-Asia/Kolkata}
+      - PLATFORM_FRESHNESS_SECONDS=${PLATFORM_FRESHNESS_SECONDS:-30}
+      - SESSION_TTL_SECONDS=${SESSION_TTL_SECONDS:-180}
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8001
+      - MCP_SERVER_URL=http://mcp:8001/mcp
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-}
+      - MCP_PUBLIC_URL=${MCP_PUBLIC_URL:-}
+      - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    depends_on:
+      - mcp

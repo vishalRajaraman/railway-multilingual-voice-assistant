@@ -1,5 +1,10 @@
 # Railway Multilingual Voice Assistant
 
+## 🔴 Live Demo
+**[https://railway-multilingual-voice-assistant.onrender.com/](https://railway-multilingual-voice-assistant.onrender.com/)**
+
+> Try the live deployment without any setup — no API keys needed to view the UI.
+
 A voice-first Indian Railway Station Assistant for railway station kiosks (initial station: **Coimbatore Junction / `CBE`**, timezone **`Asia/Kolkata`**).
 
 This repository integrates:
@@ -78,3 +83,40 @@ pytest -v
 ```powershell
 python tests/manual_live_check.py
 ```
+
+---
+
+## 🐳 Running with Docker
+
+The quickest way to run the app locally — no Python setup needed.
+
+```bash
+# 1. Clone the repo
+git clone https://github.com/vishalRajaraman/railway-multilingual-voice-assistant.git
+cd railway-multilingual-voice-assistant
+
+# 2. (Optional) add your API keys — without this the UI still loads
+cp .env.example .env
+# Edit .env and fill in SARVAM_API_KEY, NVIDIA_API_KEY, RAILCORE_KEY
+
+# 3. Start everything
+docker compose up --build
+
+# 4. Open http://localhost:3000 in your browser
+```
+
+**Without a `.env` file**: the UI loads normally. Tapping the mic shows *"Sarvam API key is missing"* — that's expected. Add your keys to `.env` and restart for full functionality.
+
+**Stop**: `Ctrl+C`, then `docker compose down`.
+
+### Environment variables
+
+Copy `.env.example` to `.env` and fill in the values:
+
+| Variable | Description |
+|---|---|
+| `SARVAM_API_KEY` | Sarvam AI API key (STT + TTS) |
+| `NVIDIA_API_KEY` | NVIDIA NIM API key (Nemotron reasoning) |
+| `RAILCORE_KEY` | RailCore railway data API key |
+| `RAILWAY_ORIGIN_STATION` | Default kiosk station code (e.g. `CBE`) |
+| `SARVAM_TTS_PACE` | TTS speed — `1.0` = normal, `0.85` = slightly slower |

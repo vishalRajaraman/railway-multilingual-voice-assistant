@@ -590,3 +590,25 @@ footer {
     z-index: 10;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
+
+/* Live Demo link — top-right corner */
+.live-demo-link {
+    position: fixed;
+    top: 14px;
+    right: 18px;
+    z-index: 100;
+    background: #1a3c34;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 13px;
+    border-radius: 20px;
+    text-decoration: none;
+    letter-spacing: 0.03em;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.18);
+    transition: background 0.2s, transform 0.15s;
+}
+.live-demo-link:hover {
+    background: #2a5c50;
+    transform: translateY(-1px);
+}
