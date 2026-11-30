@@ -51,15 +51,21 @@ class TTSResult:
 
 
 def clean_text_for_speech(text: str, *, max_chars: int = 500) -> str:
-    """Strip markdown, station-code brackets, list numbers, and stray symbols for natural multilingual TTS."""
+    """Strip markdown, station-code brackets, list numbers, and add natural TTS pauses."""
     cleaned = (text or "").replace("→", " to ").replace("≈", "about ").replace("\u25cc", "")
     cleaned = re.sub(r"\s*\([A-Z0-9]{2,6}\)", "", cleaned)
-    cleaned = re.sub(r"(?:^|\n)\s*\d+[.)]\s+", " ", cleaned)
+    cleaned = re.sub(r"(?:^|\n)\s*\d+[.)]\s+", ". ", cleaned)
     cleaned = re.sub(r"\bJn\.?", "Junction", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bEXP\b", "Express", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bSF\b", "Superfast", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bSPL\b", "Special", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[*_`#>]+", "", cleaned)
+    # Add natural speech pauses at line breaks, colons (not times like 11:50), semicolons, and dashes
+    cleaned = re.sub(r"(?<![.!?।,])\s*\n+\s*", ". ", cleaned)
+    cleaned = re.sub(r":\s+", ", ", cleaned)
+    cleaned = re.sub(r";\s*", ", ", cleaned)
+    cleaned = re.sub(r"\s+[–—]\s+", ", ", cleaned)
+    cleaned = re.sub(r"^\.\s*", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
     if len(cleaned) <= max_chars:
@@ -137,6 +143,7 @@ class SarvamTTSClient:
             "target_language_code": target_lang,
             "speaker": self._settings.sarvam_tts_speaker,
             "model": self._settings.sarvam_tts_model,
+            "pace": self._settings.sarvam_tts_pace,
         }
         headers = {
             "api-subscription-key": self._settings.sarvam_api_key,

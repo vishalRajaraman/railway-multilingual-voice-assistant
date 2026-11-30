@@ -42,6 +42,7 @@ class OrchestratorSettings:
     sarvam_tts_url: str = "https://api.sarvam.ai/text-to-speech"
     sarvam_tts_model: str = "bulbul:v3"
     sarvam_tts_speaker: str = "priya"
+    sarvam_tts_pace: float = 0.85
     railway_origin_station: str = "CBE"
     railway_timezone: str = "Asia/Kolkata"
     platform_freshness_seconds: int = 30
@@ -106,6 +107,9 @@ class OrchestratorSettings:
             ).strip(),
             sarvam_tts_model=(os.getenv("SARVAM_TTS_MODEL") or "bulbul:v3").strip(),
             sarvam_tts_speaker=(os.getenv("SARVAM_TTS_SPEAKER") or "priya").strip(),
+            sarvam_tts_pace=min(
+                2.0, max(0.5, _parse_float(os.getenv("SARVAM_TTS_PACE"), 0.85))
+            ),
             railway_origin_station=(os.getenv("RAILWAY_ORIGIN_STATION") or "CBE")
             .strip()
             .upper(),

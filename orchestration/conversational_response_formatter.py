@@ -423,20 +423,21 @@ def _format_train_options_english(
 ) -> tuple[str, str]:
     count = len(trains)
     if later_only:
-        lead = _pick_transition(("Here is what I found.", "Alright."), last_opening)
-        display_lines = ["No trains in the next 5 hours. Later scheduled trains:"]
-        spoken_parts = [f"{lead} There are no trains in the next five hours, but"]
-        for idx, t in enumerate(trains[:3]):
+        # Display: schema table
+        header = "No trains in the next 5 hours. Later scheduled trains:"
+        display_lines = [header, "No. | Train | Departure"]
+        for idx, t in enumerate(trains[:5]):
             num = str(t.get("train_number") or "").strip()
             name = (t.get("train_name") or "Train").strip()
             dep_disp = format_time_for_display(t.get("departure_time"))
-            dep_spk = format_time_for_speech(t.get("departure_time"))
-            display_lines.append(f"{idx + 1}. Train {num} – {name} (Departs: {dep_disp})")
-            spoken_parts.append(
-                f"train {pronounce_train_number(num)}, {name}, departs at {dep_spk}."
-            )
-        spoken_parts.append("Please check back within one hour of departure for live platform details.")
-        return "\n".join(display_lines), " ".join(spoken_parts)
+            display_lines.append(f"{idx + 1}. {num} | {name} | {dep_disp}")
+        # Spoken: ultra-short
+        names_only = ", ".join(
+            (t.get("train_name") or t.get("train_number") or "").strip()
+            for t in trains[:3]
+        )
+        spoken = f"No trains in the next five hours. Later trains are {names_only}. Check back one hour before departure for platform info."
+        return "\n".join(display_lines), spoken
 
     if count == 1:
         t = trains[0]
@@ -445,35 +446,25 @@ def _format_train_options_english(
         dep_disp = format_time_for_display(t.get("departure_time"))
         arr_disp = format_time_for_display(t.get("arrival_time")) if t.get("arrival_time") else None
         dep_spk = format_time_for_speech(t.get("departure_time"))
-        arr_spk = format_time_for_speech(t.get("arrival_time")) if t.get("arrival_time") else None
-
-        display = f"Train {num} – {name}\nDeparture: {dep_disp}" + (
+        display = f"Train No. | Name | Departure\n{num} | {name} | {dep_disp}" + (
             f"\nArrival: {arr_disp}" if arr_disp else ""
         )
-        spoken = f"The {name}, train number {pronounce_train_number(num)}, departs at {dep_spk}" + (
-            f" and arrives at {arr_spk}." if arr_spk else "."
-        )
+        spoken = f"{name} departs at {dep_spk}."
         return display, spoken
 
-    display_lines = [f"I found {count} trains:"]
-    spoken_items: list[str] = []
-    for idx, t in enumerate(trains[:5]):
+    # Multiple trains — schema table display, single spoken sentence
+    display_lines = [f"Trains in the next 5 hours ({count} found):", "No. | Train No | Name | Departure"]
+    names_spoken: list[str] = []
+    for idx, t in enumerate(trains[:6]):
         num = str(t.get("train_number") or "").strip()
         name = (t.get("train_name") or "Train").strip()
         dep_disp = format_time_for_display(t.get("departure_time"))
         dep_spk = format_time_for_speech(t.get("departure_time"))
-        display_lines.append(f"{idx + 1}. Train {num} – {name} (Departs: {dep_disp})")
-        ord_word = _ORDINAL_WORDS[idx] if idx < len(_ORDINAL_WORDS) else f"option {idx + 1}"
-        spoken_items.append(f"the {ord_word} is {name} at {dep_spk}")
+        display_lines.append(f"{idx + 1}. {num} | {name} | {dep_disp}")
+        names_spoken.append(f"{name} at {dep_spk}")
 
-    display_lines.append("Which train would you like to check?")
-    lead = _pick_transition(("I found", "Here are"), last_opening)
-    if lead == "I found":
-        intro = f"I found {count} trains."
-    else:
-        intro = f"Here are {count} available trains."
-
-    spoken = f"{intro} " + ", ".join(spoken_items) + ". Which one would you like to know more about?"
+    display_lines.append("Which train do you want?")
+    spoken = f"In the next 5 hours: {', '.join(names_spoken)}. Which one?"
     return "\n".join(display_lines), spoken
 
 
@@ -525,30 +516,17 @@ def _format_live_status_english(live: dict[str, Any], *, lang: str = "en") -> tu
             display_parts.append(f"{lbl['expected_at']}: {eta_disp}")
             spoken_parts.append(f"It is expected to reach Coimbatore at {eta_spk}.")
 
-    # Strict 30-second platform freshness rule
+    # Strict platform rule: if a platform number exists, state it directly; otherwise say check station board
     if loc_state != "DEPARTED_STATION":
         if not live.get("train_stops_at_kiosk", True) or p_cls == "NOT_STOPPING":
             display_parts.append(lbl["no_stop"])
             spoken_parts.append("This train does not stop at Coimbatore Junction.")
-        elif conflict or p_cls == "STALE" or not is_fresh:
-            if platform and not conflict:
-                display_parts.append(f"{lbl['platform']}: {platform} ({lbl['expected_check']})")
-            else:
-                display_parts.append(f"{lbl['platform']}: {lbl['unverified_check']}")
-            spoken_parts.append(
-                "The platform information I have may be outdated. Please check the station display for the latest update."
-            )
         elif platform:
-            label = lbl["reported_pf"] if p_cls == "REPORTED" else lbl["expected_pf"]
-            display_parts.append(f"{label}: {platform}")
-            spoken_parts.append(
-                f"It is expected on platform {platform}."
-                if p_cls != "REPORTED"
-                else f"It is reported on platform {platform}."
-            )
+            display_parts.append(f"{lbl['platform']}: {platform}")
+            spoken_parts.append(f"The train will arrive at Platform {platform}.")
         else:
-            display_parts.append(f"{lbl['platform']}: {lbl['not_announced']}")
-            spoken_parts.append("The platform has not been announced yet. Please check the station display.")
+            display_parts.append(f"{lbl['platform']}: Check station board")
+            spoken_parts.append("Please check the station display board for the platform.")
 
     return "\n".join(display_parts), " ".join(spoken_parts)
 
@@ -645,11 +623,15 @@ def _build_structured_display(
 
     if data_type in ("train_options", "later_trains") and structured_data.get("trains"):
         lines = []
-        for idx, t in enumerate(structured_data["trains"][:5]):
+        is_later = data_type == "later_trains"
+        if is_later:
+            lines.append("No trains in the next 5 hours. Later trains:")
+        lines.append("No. | Train No | Name | Departure")
+        for idx, t in enumerate(structured_data["trains"][:6]):
             num = str(t.get("train_number") or "").strip()
             name = (t.get("localized_train_name") or t.get("train_name") or lbl["train"]).strip()
             dep_disp = format_time_for_display(t.get("departure_time"))
-            lines.append(f"{idx + 1}. {lbl['train']} {num} – {name} ({dep_disp})")
+            lines.append(f"{idx + 1}. {num} | {name} | {dep_disp}")
         return "\n".join(lines)
 
     if data_type == "live_status" and structured_data.get("live_status"):
@@ -779,21 +761,29 @@ def format_conversational_response(
 
     structured_block = _build_structured_display(structured_data, lang=lang)
     if structured_block and not use_english:
-        display_text = f"{cleaned_display}\n\n{structured_block}"
+        # Display = structured schema table only (clean, no long LLM text above it)
+        display_text = structured_block
+        # Spoken = short conversational sentence only (no schema numbers repeated)
+        spoken_text = clean_text_for_speech(cleaned_display, max_chars=400)
     else:
         display_text = structured_block or cleaned_display
+        spoken_text = clean_text_for_speech(pre_speech, max_chars=400)
 
-    # Enforce 30s stale platform safety across ALL languages
+    # Strict platform rule: never append "may be outdated / not confirmed" warnings when a platform number exists
     if data_type == "live_status":
         live = (structured_data or {}).get("live_status") or {}
-        if live.get("platform_classification") == "STALE" or live.get("conflict_detected"):
-            warning = _STALE_PLATFORM_WARNINGS.get(lang, _STALE_PLATFORM_WARNINGS["en"])
-            if use_english and "display" not in spoken_text.lower():
-                spoken_text = clean_text_for_speech(f"{spoken_text} {warning}", max_chars=500)
-            elif not use_english and warning not in spoken_text:
-                spoken_text = clean_text_for_speech(f"{spoken_text} {warning}", max_chars=500)
-                if warning not in display_text:
-                    display_text = f"{display_text}\n{warning}"
+        if not live.get("platform_number") and live.get("train_stops_at_kiosk", True) and not live.get("is_cancelled"):
+            board_hints = {
+                "en": "Check station board.",
+                "ta": "நிலைய அறிவிப்பு பலகையைப் பார்க்கவும்.",
+                "hi": "स्टेशन डिस्प्ले बोर्ड देखें।",
+                "te": "స్టేషన్ డిస్‌ప్లే బోర్డ్ చూడండి.",
+                "kn": "ನಿಲ್ದಾಣದ ಡಿಸ್‌ಪ್ಲೇ ಬೋರ್ಡ್ ನೋಡಿ.",
+                "ml": "സ്റ്റേഷൻ ഡിസ്‌പ്లే ബോർഡ് പരിശോധിക്കുക.",
+            }
+            hint = board_hints.get(lang, board_hints["en"])
+            if hint not in spoken_text and "பலகை" not in spoken_text and "board" not in spoken_text.lower():
+                spoken_text = clean_text_for_speech(f"{spoken_text} {hint}", max_chars=400)
 
     return FormattedResponse(
         display_response=display_text,

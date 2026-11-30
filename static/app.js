@@ -344,6 +344,118 @@ recordButton.addEventListener("click", () => {
   }
 });
 
+// Build a structured train schema table
+function buildTrainTable(trains, isLater = false) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "schema-table-wrapper";
+
+  const header = document.createElement("p");
+  header.className = "schema-header";
+  header.textContent = isLater
+    ? "No trains in next 5 hrs — later trains:"
+    : `${trains.length} train${trains.length > 1 ? "s" : ""} found:`;
+  wrapper.appendChild(header);
+
+  const table = document.createElement("table");
+  table.className = "schema-table";
+  const thead = table.createTHead();
+  const hrow = thead.insertRow();
+  ["#", "Train No", "Name", "Departure"].forEach((h) => {
+    const th = document.createElement("th");
+    th.textContent = h;
+    hrow.appendChild(th);
+  });
+
+  const tbody = table.createTBody();
+  trains.slice(0, 6).forEach((train, idx) => {
+    const row = tbody.insertRow();
+    row.style.cursor = "pointer";
+    row.title = "Tap to select this train";
+    row.addEventListener("click", () => {
+      if (!isSendingChat) {
+        sendToAssistant(
+          `Tell me about train ${train.train_number || idx + 1}`,
+          lastDetectedLanguage,
+        );
+      }
+    });
+    [
+      idx + 1,
+      train.train_number || "—",
+      train.localized_train_name || train.train_name || "—",
+      train.departure_time || "—",
+    ].forEach((val) => {
+      const td = row.insertCell();
+      td.textContent = val;
+    });
+  });
+
+  wrapper.appendChild(table);
+  return wrapper;
+}
+
+function formatCardTime(raw) {
+  if (!raw) return "";
+  const m = String(raw).match(/T(\d{2}):(\d{2})/);
+  if (m) {
+    const h = parseInt(m[1], 10);
+    const min = m[2];
+    const suffix = h < 12 ? "AM" : "PM";
+    const h12 = h % 12 || 12;
+    return `${h12}:${min} ${suffix}`;
+  }
+  return String(raw);
+}
+
+// Build a live status info card
+function buildLiveStatusCard(live) {
+  const card = document.createElement("div");
+  card.className = "schema-status-card";
+
+  const rows = [];
+  const num = live.train_number || "";
+  const name = live.localized_train_name || live.train_name || "";
+  if (num || name) rows.push(["Train", `${num} – ${name}`]);
+
+  const delay = live.delay_minutes;
+  if (live.is_cancelled) {
+    rows.push(["Status", "Cancelled"]);
+  } else if (delay != null && parseInt(delay) > 0) {
+    rows.push(["Status", `Running ~${delay} min late`]);
+  } else {
+    rows.push(["Status", "On time"]);
+  }
+
+  const loc = live.localized_current_station_name || live.current_station_name || live.current_station_code;
+  if (loc) rows.push(["Location", loc]);
+
+  const eta = live.kiosk_eta_human || live.kiosk_etd_human || formatCardTime(live.kiosk_eta || live.kiosk_etd);
+  if (eta) rows.push(["ETA at CBE", eta]);
+
+  const pf = live.platform_number;
+  if (pf) {
+    rows.push(["Platform", String(pf)]);
+  } else {
+    rows.push(["Platform", "Check station board"]);
+  }
+
+  rows.forEach(([label, value]) => {
+    const row = document.createElement("div");
+    row.className = "status-row";
+    const lel = document.createElement("span");
+    lel.className = "status-label";
+    lel.textContent = label;
+    const vel = document.createElement("span");
+    vel.className = "status-value";
+    vel.textContent = value;
+    row.appendChild(lel);
+    row.appendChild(vel);
+    card.appendChild(row);
+  });
+
+  return card;
+}
+
 function renderAssistantOptions(data) {
   assistantOptions.innerHTML = "";
   if (!data) {
@@ -357,7 +469,7 @@ function renderAssistantOptions(data) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "option-chip";
-      const dep = train.departure_time ? ` · Dep ${train.departure_time}` : "";
+      const dep = train.departure_time ? ` · ${train.departure_time}` : "";
       const displayName = train.localized_train_name || train.train_name || "";
       btn.textContent = `${index + 1}. ${train.train_number || ""} ${displayName}${dep}`;
       btn.addEventListener("click", () => {
@@ -410,8 +522,36 @@ async function sendToAssistant(message, languageCode = null) {
     }
 
     sessionId = payload.session_id || sessionId;
-    assistantReply.textContent =
-      payload.display_response || payload.response || "No response received.";
+
+    // Render display: show conversational spoken text first (short), then structured schema below
+    const displayText = payload.display_response || payload.response || "No response received.";
+    assistantReply.innerHTML = "";
+
+    if (payload.data && (payload.data.type === "train_options" || payload.data.type === "later_trains") && payload.data.trains && payload.data.trains.length > 0) {
+      // Short spoken line at top
+      const spokenLine = document.createElement("p");
+      spokenLine.className = "assistant-spoken-line";
+      spokenLine.textContent = payload.spoken_response || displayText;
+      assistantReply.appendChild(spokenLine);
+
+      // Structured schema table
+      const table = buildTrainTable(payload.data.trains, payload.data.type === "later_trains");
+      assistantReply.appendChild(table);
+    } else if (payload.data && payload.data.type === "live_status" && payload.data.live_status) {
+      // Short spoken line at top
+      const spokenLine = document.createElement("p");
+      spokenLine.className = "assistant-spoken-line";
+      spokenLine.textContent = payload.spoken_response || displayText;
+      assistantReply.appendChild(spokenLine);
+
+      // Live status schema
+      const statusEl = buildLiveStatusCard(payload.data.live_status);
+      assistantReply.appendChild(statusEl);
+    } else {
+      // Plain conversational reply (greetings, clarifications, errors)
+      assistantReply.textContent = displayText;
+    }
+
     assistantReply.classList.remove("empty");
     const toolsText =
       Array.isArray(payload.tools_used) && payload.tools_used.length > 0
