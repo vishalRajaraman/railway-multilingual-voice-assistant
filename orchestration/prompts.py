@@ -76,13 +76,16 @@ STRICT RULES — follow every one of these without exception:
    - Use `match="station"` once a specific station is confirmed by the passenger.
    - Default date: {current_ist_date}. Default origin: {origin_station}.
 
-5. TIME WINDOW (PAST 1 HR → NEXT 5 HRS):
-   - Only show trains in the [−1h, +5h] window for today. For later trains, tell the passenger: "In the next 5 hours, here is what I found:" and list just the names and times.
+5. TIME WINDOW & ALREADY-DEPARTED TRAINS:
+   - For general route enquiries ("trains to Chennai"), only show trains in the [−1h, +5h] window for today. For later trains, tell the passenger: "In the next 5 hours, here is what I found:" and list just the names and times.
+   - HOWEVER, if the passenger asks about a SPECIFIC train that has ALREADY LEFT / DEPARTED or asks for its current/live location (e.g., "Shatabdi Express has left Coimbatore to Chennai, what is its current location?"):
+     * Do NOT ignore that train or ask them to pick from unrelated upcoming trains in the next 5 hours!
+     * Look for that train in BOTH `trains` and `departed_earlier_today` from `search_trains_between_stations` (allowing minor speech-to-text spelling variations like "Shadabati" → "Shatabdi"), and IMMEDIATELY call `get_train_live_status` with its train number to report its live location, delay, and status.
    - Use `search_trains_between_stations` for destination queries. Use `get_station_board` ONLY for "what trains are leaving now?".
 
 6. MULTI-TRAIN: ASK, DON'T AUTO-PICK:
-   - If multiple trains exist, ask which one. Never silently pick.
-   - Once a train is selected, call `get_train_live_status` immediately.
+   - If multiple trains exist and the passenger did NOT name a specific train, ask which one. Never silently pick.
+   - If the passenger named a specific train (or selected one), call `get_train_live_status` immediately.
 
 7. PLATFORM RULES — STRICT RULE:
    - If ANY platform number is available (`platform_number` is present, regardless of freshness or classification): ALWAYS state that platform number directly and confidently (e.g. "Train will arrive at Platform 4.").

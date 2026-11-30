@@ -272,7 +272,9 @@ class RailwayOrchestrator:
                         today_ist=today_ist,
                     )
                     tools_used.append(tc.name)
-                    if clarify:
+                    if tc.name == "get_train_live_status" and tool_payload.get("status") == "success":
+                        requires_clarification = False
+                    elif clarify:
                         requires_clarification = True
                     if card_data is not None:
                         structured_data = card_data
@@ -474,9 +476,14 @@ class RailwayOrchestrator:
                     {k: v for k, v in tr.items() if k != "_query_date"}
                     for tr in buckets["later_trains"]
                 ]
+                past_trains = [
+                    {k: v for k, v in tr.items() if k != "_query_date"}
+                    for tr in buckets["past_trains"]
+                ]
             else:
                 trains = []
                 later_trains = all_trains
+                past_trains = []
 
             if (
                 self._translate is not None
@@ -491,23 +498,49 @@ class RailwayOrchestrator:
                     later_trains = await self._translate.localize_trains(
                         later_trains, target_language_code=session.language_code
                     )
+                if past_trains:
+                    past_trains = await self._translate.localize_trains(
+                        past_trains, target_language_code=session.language_code
+                    )
 
             session.candidate_trains = trains
 
             if not trains and later_trains:
+                payload_later: dict[str, Any] = {
+                    "status": "success",
+                    "no_trains_in_window": True,
+                    "instruction": (
+                        "No trains are operating in the [past 1 hr, next 5 hrs] window. "
+                        "If the passenger asked about a specific train that already departed, check "
+                        "'departed_earlier_today' and immediately call get_train_live_status for it. "
+                        "Otherwise, share the later scheduled train timings below and advise the passenger "
+                        "to check back within the last 1 hour before departure for live platform details."
+                    ),
+                    "later_trains": later_trains,
+                }
+                if past_trains:
+                    payload_later["departed_earlier_today"] = past_trains
+                return (
+                    payload_later,
+                    False,
+                    {"type": "later_trains", "trains": later_trains},
+                )
+
+            if not trains and not later_trains and past_trains:
                 return (
                     {
                         "status": "success",
-                        "no_trains_in_window": True,
+                        "no_upcoming_trains": True,
                         "instruction": (
-                            "No trains are operating in the [past 1 hr, next 5 hrs] window. "
-                            "Share the later scheduled train timings below and advise the passenger "
-                            "to check back within the last 1 hour before departure for live platform details."
+                            "All matching trains for today have already departed earlier. "
+                            "If the passenger asked about a specific train or its current/live location, "
+                            "match it from 'departed_earlier_today' and immediately call get_train_live_status. "
+                            "Otherwise, inform the passenger that today's trains on this route have already departed."
                         ),
-                        "later_trains": later_trains,
+                        "departed_earlier_today": past_trains,
                     },
                     False,
-                    {"type": "later_trains", "trains": later_trains},
+                    {"type": "train_options", "trains": past_trains},
                 )
 
             if not trains and not later_trains:
@@ -585,16 +618,22 @@ class RailwayOrchestrator:
                 session.selected_train = None
                 session.pending_clarification = "select_train"
                 session.conversation_stage = "awaiting_train_selection"
+                multi_payload: dict[str, Any] = {
+                    "status": "success",
+                    "instruction": (
+                        "Multiple trains found in the [past 1 hr, next 5 hrs] window. "
+                        "If the passenger named a specific train (including one that already left/departed earlier, "
+                        "or with minor speech-to-text spelling differences), find it in 'trains' or "
+                        "'departed_earlier_today' and immediately call get_train_live_status for that train. "
+                        "Otherwise, list 'trains' and ask the passenger which train they want. "
+                        "Do NOT auto-select or give a platform before they choose."
+                    ),
+                    "trains": trains,
+                }
+                if past_trains:
+                    multi_payload["departed_earlier_today"] = past_trains
                 return (
-                    {
-                        "status": "success",
-                        "instruction": (
-                            "Multiple trains found in the [past 1 hr, next 5 hrs] window. "
-                            "List these trains and ask the passenger which train they are interested in. "
-                            "Do NOT auto-select or give a platform before they choose."
-                        ),
-                        "trains": trains,
-                    },
+                    multi_payload,
                     True,
                     {"type": "train_options", "trains": trains},
                 )
@@ -602,8 +641,11 @@ class RailwayOrchestrator:
                 session.selected_train = trains[0]
                 session.pending_clarification = None
                 session.conversation_stage = "train_selected"
+            single_payload: dict[str, Any] = {"status": "success", "trains": trains}
+            if past_trains:
+                single_payload["departed_earlier_today"] = past_trains
             return (
-                {"status": "success", "trains": trains},
+                single_payload,
                 False,
                 {"type": "train_options", "trains": trains} if trains else None,
             )
