@@ -113,10 +113,14 @@ async def transcribe(
     audio: UploadFile = File(...),
     language_code: str | None = Form(default=None),
 ):
-    if not SARVAM_API_KEY:
+    if not SARVAM_API_KEY or not SARVAM_API_KEY.strip():
         raise HTTPException(
-            status_code=500,
-            detail="Sarvam API key is missing. Add SARVAM_API_KEY to your .env file.",
+            status_code=503,
+            detail={
+                "code": "missing_api_key",
+                "service": "Sarvam",
+                "message": "Sarvam API key is not set.",
+            },
         )
 
     audio_bytes = await audio.read()
@@ -148,9 +152,20 @@ async def transcribe(
             error_body = response.json()
         except ValueError:
             error_body = response.text
+        if response.status_code in (401, 403):
+            raise HTTPException(
+                status_code=response.status_code,
+                detail={
+                    "code": "invalid_api_key",
+                    "service": "Sarvam",
+                    "message": "Sarvam API key is missing or invalid.",
+                    "sarvam": error_body,
+                },
+            )
         raise HTTPException(
             status_code=response.status_code,
             detail={
+                "code": "transcription_failed",
                 "message": "Sarvam transcription request failed",
                 "sarvam": error_body,
             },

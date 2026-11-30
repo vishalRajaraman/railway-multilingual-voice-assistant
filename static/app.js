@@ -18,6 +18,17 @@ const resetSessionButton = document.getElementById("resetSessionButton");
 
 const MAX_SECONDS = 20;
 const INACTIVITY_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes
+const LIVE_DEMO_URL = "https://railway-multilingual-voice-assistant.onrender.com/";
+
+/** Returns a friendly HTML status message when an API key is missing. */
+function noKeyMessage(feature) {
+  return `🔑 ${feature} API key not set — <a href="${LIVE_DEMO_URL}" target="_blank" rel="noopener" style="color:inherit;font-weight:700;text-decoration:underline;">try the Live Demo ↗</a> to use all features.`;
+}
+
+/** Check if an error message indicates a missing API key. */
+function isMissingKeyError(msg) {
+  return /api.?key.*(missing|not set|not configured)|subscription.?key|unauthorized/i.test(msg || "");
+}
 
 let sessionId =
   (window.crypto?.randomUUID && window.crypto.randomUUID()) ||
@@ -269,12 +280,22 @@ async function sendForTranscription(blob) {
     const result = await response.json();
 
     if (!response.ok) {
+      const code = typeof result.detail === "object" ? result.detail?.code : "";
+      const service = (typeof result.detail === "object" && result.detail?.service) || "Sarvam";
       const detail =
         typeof result.detail === "string"
           ? result.detail
           : result.detail?.message || JSON.stringify(result.detail || result);
 
-      throw new Error(detail || "Transcription request failed.");
+      const err = new Error(detail || "Transcription request failed.");
+      err.isMissingKey =
+        code === "missing_api_key" ||
+        code === "invalid_api_key" ||
+        response.status === 401 ||
+        response.status === 403 ||
+        isMissingKeyError(detail);
+      err.service = service;
+      throw err;
     }
 
     // Display recognized text
@@ -316,7 +337,11 @@ async function sendForTranscription(blob) {
     if (error?.name === "AbortError" || gen !== chatGeneration) return;
     resultState.textContent = "ERROR";
 
-    setStatus(error.message, "error");
+    if (error.isMissingKey || isMissingKeyError(error.message)) {
+      setStatus(noKeyMessage(error.service || "Sarvam"), "error");
+    } else {
+      setStatus(error.message, "error");
+    }
   } finally {
     if (activeRequestController === controller) {
       activeRequestController = null;
@@ -588,7 +613,11 @@ async function sendToAssistant(message, languageCode = null) {
   } catch (error) {
     if (error?.name === "AbortError" || gen !== chatGeneration) return;
     assistantState.textContent = "ERROR";
-    setStatus(error.message || "Could not reach assistant.", "error");
+    if (isMissingKeyError(error.message)) {
+      setStatus(noKeyMessage("NVIDIA Nemotron"), "error");
+    } else {
+      setStatus(error.message || "Could not reach assistant.", "error");
+    }
   } finally {
     if (activeRequestController === controller) {
       activeRequestController = null;
@@ -666,3 +695,24 @@ async function resetConversation(statusMessage = "Started a new chat.") {
 resetSessionButton.addEventListener("click", async () => {
   await resetConversation("Started a new chat.");
 });
+
+// Check API key configuration on startup
+(async function checkHealthOnStartup() {
+  try {
+    const res = await fetch("/api/health");
+    if (!res.ok) return;
+    const data = await res.json();
+    const c = data?.components || {};
+    const missing = [];
+    if (!c.sarvam_stt_configured) missing.push("Sarvam");
+    if (!c.nvidia_nemotron_configured) missing.push("NVIDIA Nemotron");
+    if (missing.length > 0) {
+      setStatus(
+        `🔑 ${missing.join(" & ")} API key not set — <a href="${LIVE_DEMO_URL}" target="_blank" rel="noopener" style="color:inherit;font-weight:700;text-decoration:underline;">try the Live Demo ↗</a> to use all features.`,
+        "error",
+      );
+    }
+  } catch {
+    // Ignore health check errors on startup
+  }
+})();
