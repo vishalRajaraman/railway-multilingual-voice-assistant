@@ -313,19 +313,61 @@ class RailwayOrchestrator:
                         }
                     )
 
-            # Max iterations reached
-            fallback_msg = (
-                "I found the railway details, but I need a moment to summarize. "
-                "Could you please repeat your specific question?"
+            # Max tool iterations reached: force a final summary without tools
+            final_turn = await self._nemotron.chat_completion(
+                messages=llm_messages,
+                tools=None,
             )
-            session.append_message("assistant", fallback_msg)
+            if final_turn.reasoning:
+                reasoning_steps.append(final_turn.reasoning)
+            raw_final = final_turn.content or (
+                ""
+                if structured_data is not None
+                else "I found the railway details, but I need a moment to summarize. Could you please repeat your specific question?"
+            )
+            if (
+                raw_final
+                and active_lang
+                and not active_lang.lower().startswith("en")
+                and detect_indic_language(raw_final) is None
+            ):
+                rewrite = await self._nemotron.chat_completion(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                f"Translate/rewrite the railway enquiry reply naturally into {active_lang}. "
+                                "Keep all train numbers, station names, and times exact. "
+                                "Do NOT use markdown, parentheses station codes, or English sentences."
+                            ),
+                        },
+                        {"role": "user", "content": raw_final},
+                    ],
+                    tools=None,
+                    temperature=0.1,
+                )
+                if rewrite.content and detect_indic_language(rewrite.content) is not None:
+                    raw_final = rewrite.content
+
+            formatted = format_conversational_response(
+                raw_text=raw_final,
+                structured_data=structured_data,
+                language_code=active_lang,
+                last_opening_phrase=session.last_opening_phrase,
+            )
+            session.last_opening_phrase = formatted.opening_phrase
+            session.append_message("assistant", formatted.display_response)
+            self._sessions.save()
             return OrchestratorResponse(
                 session_id=session.session_id,
-                response=fallback_msg,
+                response=formatted.display_response,
+                display_response=formatted.display_response,
+                spoken_response=formatted.spoken_response,
                 language_code=active_lang,
-                requires_clarification=True,
+                requires_clarification=requires_clarification,
                 data=structured_data,
                 tools_used=tools_used,
+                reasoning="\n\n".join(reasoning_steps),
             )
 
         except NemotronClientError as exc:
