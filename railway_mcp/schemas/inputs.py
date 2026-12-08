@@ -33,6 +33,23 @@ class SearchStationInput(BaseModel):
         return cleaned
 
 
+class SearchTrainInput(BaseModel):
+    """Input for ``search_train``."""
+
+    query: str = Field(..., description="Partial or full train name or number (1-80 characters).")
+    limit: int | None = Field(default=5, ge=1, le=50, description="Maximum train results to return.")
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("query must not be empty.")
+        if len(cleaned) > 80:
+            raise ValueError("query must be at most 80 characters.")
+        return cleaned
+
+
 class SearchTrainsBetweenStationsInput(BaseModel):
     """Input for ``search_trains_between_stations``."""
 

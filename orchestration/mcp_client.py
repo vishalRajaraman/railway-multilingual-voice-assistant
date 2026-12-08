@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -48,11 +49,22 @@ class DiscoveredTool:
 
 
 class RailwayMCPClient:
-    """Stateless client wrapper over the official MCP Streamable HTTP transport."""
+    """Persistent client wrapper over the official MCP Streamable HTTP transport."""
 
     def __init__(self, settings: OrchestratorSettings) -> None:
         self._settings = settings
         self._cached_tools: list[DiscoveredTool] | None = None
+        self._session: ClientSession | None = None
+        self._owner_task: asyncio.Task[None] | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._connect_lock: asyncio.Lock | None = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._connect_lock is None or self._loop is not loop:
+            self._connect_lock = asyncio.Lock()
+        return self._connect_lock
 
     def _headers(self) -> dict[str, str]:
         if self._settings.mcp_auth_token:
@@ -65,13 +77,35 @@ class RailwayMCPClient:
         return httpx.AsyncClient(
             headers=self._headers(),
             timeout=httpx.Timeout(self._settings.mcp_timeout_seconds),
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
             trust_env=not is_local,
         )
 
-    async def list_tools(self, *, force_refresh: bool = False) -> list[DiscoveredTool]:
-        if self._cached_tools is not None and not force_refresh:
-            return self._cached_tools
+    async def _reset_session(self) -> None:
+        task = self._owner_task
+        stop_event = self._stop_event
+        self._session = None
+        self._owner_task = None
+        self._stop_event = None
+        self._loop = None
+        if stop_event is not None:
+            stop_event.set()
+        if task is not None and not task.done():
+            try:
+                await task
+            except BaseException:
+                pass
 
+    async def aclose(self) -> None:
+        """Close the persistent MCP session and underlying HTTP connection pool."""
+        await self._reset_session()
+
+    async def _run_session_owner(
+        self,
+        ready_future: asyncio.Future[ClientSession],
+        stop_event: asyncio.Event,
+    ) -> None:
+        """Own the anyio streamable_http_client + ClientSession in a single task."""
         try:
             async with self._build_http_client() as http_client:
                 async with streamable_http_client(
@@ -80,30 +114,93 @@ class RailwayMCPClient:
                 ) as (read_stream, write_stream, _):
                     async with ClientSession(read_stream, write_stream) as session:
                         await session.initialize()
-                        result = await session.list_tools()
-                        discovered = [
-                            DiscoveredTool(
-                                name=tool.name,
-                                description=tool.description or "",
-                                input_schema=dict(tool.inputSchema or {}),
-                            )
-                            for tool in result.tools
-                        ]
-                        self._cached_tools = discovered
-                        return discovered
-        except Exception as exc:
-            safe = scrub_secrets(
-                str(exc),
-                secrets=(self._settings.mcp_auth_token, self._settings.nvidia_api_key),
+                        if not ready_future.done():
+                            ready_future.set_result(session)
+                        await stop_event.wait()
+        except BaseException as exc:
+            if not ready_future.done():
+                ready_future.set_exception(exc)
+
+    async def _get_session(self) -> ClientSession:
+        loop = asyncio.get_running_loop()
+        if (
+            self._session is not None
+            and self._loop is loop
+            and self._owner_task is not None
+            and not self._owner_task.done()
+        ):
+            return self._session
+
+        async with self._get_lock():
+            if (
+                self._session is not None
+                and self._loop is loop
+                and self._owner_task is not None
+                and not self._owner_task.done()
+            ):
+                return self._session
+            if self._owner_task is not None:
+                await self._reset_session()
+
+            ready_future: asyncio.Future[ClientSession] = loop.create_future()
+            stop_event = asyncio.Event()
+            owner_task = loop.create_task(
+                self._run_session_owner(ready_future, stop_event)
             )
-            logger.warning("mcp_list_tools_failed", extra={"detail": safe})
-            raise MCPClientError(
-                "MCP_UNAVAILABLE",
-                "Railway data service (MCP) is temporarily unavailable.",
-            ) from exc
+            try:
+                session = await ready_future
+            except BaseException:
+                stop_event.set()
+                if not owner_task.done():
+                    try:
+                        await owner_task
+                    except BaseException:
+                        pass
+                raise
+
+            self._owner_task = owner_task
+            self._stop_event = stop_event
+            self._session = session
+            self._loop = loop
+            return session
+
+    async def list_tools(self, *, force_refresh: bool = False) -> list[DiscoveredTool]:
+        if self._cached_tools is not None and not force_refresh:
+            return self._cached_tools
+
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                session = await self._get_session()
+                result = await session.list_tools()
+                discovered = [
+                    DiscoveredTool(
+                        name=tool.name,
+                        description=tool.description or "",
+                        input_schema=dict(tool.inputSchema or {}),
+                    )
+                    for tool in result.tools
+                ]
+                self._cached_tools = discovered
+                return discovered
+            except Exception as exc:
+                last_exc = exc
+                await self._reset_session()
+                if attempt == 0:
+                    continue
+
+        safe = scrub_secrets(
+            str(last_exc),
+            secrets=(self._settings.mcp_auth_token, self._settings.nvidia_api_key),
+        )
+        logger.warning("mcp_list_tools_failed", extra={"detail": safe})
+        raise MCPClientError(
+            "MCP_UNAVAILABLE",
+            "Railway data service (MCP) is temporarily unavailable.",
+        ) from last_exc
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Invoke a discovered MCP tool and return its structured JSON result."""
+        """Invoke a discovered MCP tool over the persistent session and return JSON."""
         tools = await self.list_tools()
         valid_names = {t.name for t in tools}
         if name not in valid_names:
@@ -113,25 +210,29 @@ class RailwayMCPClient:
             )
 
         logger.info("mcp_call_tool_start tool=%s args=%s", name, arguments)
-        try:
-            async with self._build_http_client() as http_client:
-                async with streamable_http_client(
-                    self._settings.mcp_server_url,
-                    http_client=http_client,
-                ) as (read_stream, write_stream, _):
-                    async with ClientSession(read_stream, write_stream) as session:
-                        await session.initialize()
-                        result = await session.call_tool(name, arguments=arguments)
-        except Exception as exc:
+        result = None
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                session = await self._get_session()
+                result = await session.call_tool(name, arguments=arguments)
+                break
+            except Exception as exc:
+                last_exc = exc
+                await self._reset_session()
+                if attempt == 0:
+                    continue
+
+        if result is None:
             safe = scrub_secrets(
-                str(exc),
+                str(last_exc),
                 secrets=(self._settings.mcp_auth_token, self._settings.nvidia_api_key),
             )
             logger.warning("mcp_call_tool_failed", extra={"tool": name, "detail": safe})
             raise MCPClientError(
                 "MCP_CALL_FAILED",
                 "Could not retrieve live railway information from the MCP service.",
-            ) from exc
+            ) from last_exc
 
         if isinstance(result.structuredContent, dict):
             return result.structuredContent

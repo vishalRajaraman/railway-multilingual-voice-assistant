@@ -256,6 +256,13 @@ class RailCoreClient:
         self._station_cache.set(query, limit, response)
         return response
 
+    async def search_trains(self, *, query: str, limit: int | None = 5) -> RailCoreResponse:
+        """GET /v1/trains/search (scope: trains:read)."""
+        return await self._get_json(
+            "/trains/search",
+            params={"q": query, "limit": limit},
+        )
+
     async def search_trains_between_stations(
         self,
         *,

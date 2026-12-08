@@ -24,6 +24,7 @@ from railway_mcp.tools.routes import run_search_trains_between_stations
 from railway_mcp.tools.station_board import run_get_station_board
 from railway_mcp.tools.stations import run_search_station
 from railway_mcp.tools.train_status import run_get_train_live_status
+from railway_mcp.tools.trains import run_search_train
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -64,7 +65,7 @@ def create_mcp_server(
             required_scopes=["mcp:tools"],
         )
 
-    allowed_hosts = ["127.0.0.1:*", "localhost:*", "0.0.0.0:*"]
+    allowed_hosts = ["127.0.0.1:*", "localhost:*", "0.0.0.0:*", "mcp:*"]
     if cfg.mcp_public_url:
         parsed_public = urlparse(cfg.mcp_public_url)
         if parsed_public.netloc and parsed_public.netloc not in allowed_hosts:
@@ -119,6 +120,16 @@ def create_mcp_server(
         return await run_search_station(railcore_client, query=query, limit=limit)
 
     @mcp.tool(
+        name="search_train",
+        description=(
+            "Search Indian Railway trains by partial or full train name or number "
+            "to resolve the 5-digit train_number, source_station_code, and destination_station_code."
+        ),
+    )
+    async def search_train(query: str, limit: int = 5) -> dict[str, Any]:
+        return await run_search_train(railcore_client, query=query, limit=limit)
+
+    @mcp.tool(
         name="search_trains_between_stations",
         description=(
             "Find trains operating between two resolved station codes on a journey date "
@@ -165,6 +176,7 @@ def create_mcp_server(
         description=(
             "Retrieve live running status, cancellation/diversion flags, and 30-second "
             "freshness-validated platform evidence at the kiosk station (CBE) for a train run."
+            "this tool used to get the live current data of the train ,use this when u know abt  the details of the train"
         ),
     )
     async def get_train_live_status(

@@ -45,6 +45,7 @@ class NemotronTurnResult:
     content: str
     tool_calls: list[ToolCallRequest]
     finish_reason: str | None = None
+    reasoning: str = ""
 
 
 def _parse_json_arguments(raw_args: Any) -> dict[str, Any]:
@@ -119,7 +120,7 @@ class NemotronClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 1536,
+        max_tokens: int = 4096,
     ) -> NemotronTurnResult:
         if not self._settings.nvidia_api_key:
             raise NemotronClientError(
@@ -134,15 +135,20 @@ class NemotronClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if "nvidia.com" in self._settings.nvidia_base_url:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+            payload["parallel_tool_calls"] = True
 
         headers = {
             "Authorization": f"Bearer {self._settings.nvidia_api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        if "vachana.ai" in self._settings.nvidia_base_url:
+            headers["X-API-Key-ID"] = self._settings.nvidia_api_key
 
         attempt = 0
         last_error: NemotronClientError | None = None
@@ -241,6 +247,8 @@ class NemotronClient:
         # Intentionally ignore reasoning_content so internal thoughts never reach passengers
         raw_content = message.get("content")
         content = raw_content.strip() if isinstance(raw_content, str) else ""
+        raw_reasoning = message.get("reasoning") or message.get("reasoning_content")
+        reasoning = raw_reasoning.strip() if isinstance(raw_reasoning, str) else ""
 
         parsed_tool_calls: list[ToolCallRequest] = []
         raw_tool_calls = message.get("tool_calls")
@@ -271,4 +279,5 @@ class NemotronClient:
             content=content,
             tool_calls=parsed_tool_calls,
             finish_reason=choice.get("finish_reason"),
+            reasoning=reasoning,
         )

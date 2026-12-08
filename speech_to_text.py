@@ -1,12 +1,17 @@
+import asyncio
+import base64
+import json
 import logging
 import os
 import sys
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlencode
 
-import requests
+import httpx
+import websockets
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -31,6 +36,7 @@ load_dotenv()
 
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY")
 SARVAM_URL = "https://api.sarvam.ai/speech-to-text"
+SARVAM_WS_URL = "wss://api.sarvam.ai/speech-to-text/ws"
 
 orchestrator_settings = OrchestratorSettings.from_env(load_dotenv_file=False)
 session_store = SessionStore(
@@ -42,6 +48,10 @@ nemotron_client = NemotronClient(orchestrator_settings)
 mcp_client = RailwayMCPClient(orchestrator_settings)
 tts_client = SarvamTTSClient(orchestrator_settings)
 translate_client = SarvamTranslateClient(orchestrator_settings)
+stt_client = httpx.AsyncClient(
+    timeout=httpx.Timeout(90.0),
+    limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+)
 orchestrator = RailwayOrchestrator(
     orchestrator_settings,
     nemotron=nemotron_client,
@@ -56,9 +66,11 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        await mcp_client.aclose()
         await nemotron_client.aclose()
         await tts_client.aclose()
         await translate_client.aclose()
+        await stt_client.aclose()
 
 
 app = FastAPI(title="Railway Station Passenger Support", lifespan=lifespan)
@@ -141,13 +153,13 @@ async def transcribe(
     headers = {"api-subscription-key": SARVAM_API_KEY}
 
     try:
-        response = requests.post(
-            SARVAM_URL, headers=headers, files=files, data=data, timeout=90
+        response = await stt_client.post(
+            SARVAM_URL, headers=headers, files=files, data=data
         )
-    except requests.RequestException as exc:
+    except httpx.RequestError as exc:
         raise HTTPException(status_code=502, detail=f"Could not reach Sarvam: {exc}")
 
-    if not response.ok:
+    if not response.is_success:
         try:
             error_body = response.json()
         except ValueError:
@@ -178,6 +190,141 @@ async def transcribe(
         "language_probability": result.get("language_probability"),
         "request_id": result.get("request_id"),
     }
+
+
+@app.websocket("/ws/transcribe")
+async def websocket_transcribe(websocket: WebSocket) -> None:
+    """Stream 16 kHz mono PCM16 audio chunks to Sarvam Streaming STT in real time."""
+    await websocket.accept()
+
+    if not SARVAM_API_KEY or not SARVAM_API_KEY.strip():
+        await websocket.send_json(
+            {
+                "type": "error",
+                "code": "missing_api_key",
+                "service": "Sarvam",
+                "message": "Sarvam API key is not set.",
+            }
+        )
+        await websocket.close(code=1008)
+        return
+
+    raw_lang = (websocket.query_params.get("language_code") or "").strip()
+    lang_param = (
+        raw_lang if raw_lang and raw_lang.lower() not in {"auto", "unknown"} else "unknown"
+    )
+    query = urlencode(
+        {
+            "model": "saaras:v4",
+            "mode": "transcribe",
+            "language-code": lang_param,
+            "sample_rate": "16000",
+            "input_audio_codec": "pcm_s16le",
+            "flush_signal": "true",
+        }
+    )
+    upstream_url = f"{SARVAM_WS_URL}?{query}"
+    headers = {"api-subscription-key": SARVAM_API_KEY}
+
+    try:
+        try:
+            ws_cm = websockets.connect(upstream_url, additional_headers=headers)
+        except TypeError:
+            ws_cm = websockets.connect(upstream_url, extra_headers=headers)
+
+        async with ws_cm as sarvam_ws:
+            async def client_to_sarvam() -> None:
+                while True:
+                    msg = await websocket.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        break
+                    audio_bytes = msg.get("bytes")
+                    if audio_bytes:
+                        await sarvam_ws.send(
+                            json.dumps(
+                                {
+                                    "audio": {
+                                        "data": base64.b64encode(audio_bytes).decode("ascii"),
+                                        "sample_rate": 16000,
+                                        "encoding": "audio/wav",
+                                    }
+                                }
+                            )
+                        )
+                        continue
+                    text_payload = msg.get("text")
+                    if text_payload:
+                        try:
+                            ctrl = json.loads(text_payload)
+                        except ValueError:
+                            ctrl = {}
+                        if ctrl.get("type") == "flush":
+                            await sarvam_ws.send(json.dumps({"type": "flush"}))
+                        elif ctrl.get("type") == "stop":
+                            break
+
+            async def sarvam_to_client() -> None:
+                async for raw_msg in sarvam_ws:
+                    try:
+                        parsed = json.loads(raw_msg)
+                    except ValueError:
+                        continue
+                    msg_type = parsed.get("type")
+                    data = parsed.get("data") or {}
+                    if msg_type == "data":
+                        await websocket.send_json(
+                            {
+                                "type": "transcript",
+                                "transcript": data.get("transcript", ""),
+                                "language_code": data.get("language_code"),
+                                "language_probability": data.get("language_probability"),
+                                "request_id": data.get("request_id"),
+                            }
+                        )
+                    elif msg_type == "error":
+                        await websocket.send_json(
+                            {
+                                "type": "error",
+                                "code": "transcription_failed",
+                                "message": data.get("message")
+                                or "Sarvam streaming transcription failed",
+                            }
+                        )
+
+            c2s = asyncio.create_task(client_to_sarvam())
+            s2c = asyncio.create_task(sarvam_to_client())
+            done, pending = await asyncio.wait(
+                {c2s, s2c}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            for task in done:
+                exc = task.exception()
+                if exc and not isinstance(exc, (WebSocketDisconnect, asyncio.CancelledError)):
+                    logger.warning("ws_transcribe_task_error detail=%s", exc)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.warning("ws_transcribe_error detail=%s", exc)
+        try:
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "code": "ws_failed",
+                    "message": f"Streaming STT connection failed: {exc}",
+                }
+            )
+        except Exception:
+            pass
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @app.post("/api/chat")
@@ -223,6 +370,7 @@ async def chat(request: ChatRequest) -> dict[str, Any]:
         "requires_clarification": result.requires_clarification,
         "data": result.data,
         "tools_used": result.tools_used or [],
+        "reasoning": result.reasoning,
         "audio_base64": audio_base64,
         "audio_mime_type": audio_mime_type,
         "tts_error": tts_error,

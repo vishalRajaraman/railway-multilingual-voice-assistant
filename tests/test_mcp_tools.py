@@ -24,6 +24,7 @@ async def test_mcp_server_registers_all_four_tools_and_standard_envelope(test_se
         tool_names = {t.name for t in tools}
         assert tool_names == {
             "search_station",
+            "search_train",
             "search_trains_between_stations",
             "get_station_board",
             "get_train_live_status",

@@ -650,3 +650,112 @@ async def test_17_specific_station_selection_excludes_other_city_stations():
     res2 = await orch.handle_message(session_id="s-ypr", message="Yes")
     assert res2.data is not None and res2.data["type"] == "train_options"
     assert res2.data["trains"][0]["train_number"] == "22666"
+
+
+@pytest.mark.asyncio
+async def test_18_parallel_tool_calls_execute_concurrently():
+    import asyncio
+    import json
+    import time
+    from datetime import timezone
+
+    in_flight = 0
+    max_in_flight = 0
+
+    class SlowParallelMCP:
+        async def list_tools(self):
+            return [
+                DiscoveredTool(
+                    name="get_train_live_status",
+                    description="Get train live status",
+                    input_schema={"type": "object", "properties": {"train_number": {"type": "string"}}},
+                )
+            ]
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            await asyncio.sleep(0.08)
+            in_flight -= 1
+            return {
+                "status": "success",
+                "data": {
+                    "train_number": arguments["train_number"],
+                    "train_name": f"Train {arguments['train_number']}",
+                    "delay_minutes": 0,
+                    "current_station_code": "ED",
+                    "current_station_name": "Erode Junction",
+                    "kiosk_station": {
+                        "station_code": "CBE",
+                        "platform_number": "1",
+                        "platform_updated_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                },
+            }
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_payloads.append(body)
+        if len(captured_payloads) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_train_live_status",
+                                            "arguments": '{"train_number": "12675"}',
+                                        },
+                                    },
+                                    {
+                                        "id": "call_2",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_train_live_status",
+                                            "arguments": '{"train_number": "12679"}',
+                                        },
+                                    },
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Both trains are on time."}}]},
+        )
+
+    nemotron = NemotronClient(
+        OrchestratorSettings(nvidia_api_key="test-key"),
+        transport=httpx.MockTransport(handler),
+    )
+    orch = RailwayOrchestrator(
+        OrchestratorSettings(),
+        nemotron=nemotron,
+        mcp_client=SlowParallelMCP(),  # type: ignore[arg-type]
+        session_store=SessionStore(),
+    )
+    try:
+        t0 = time.perf_counter()
+        res = await orch.handle_message(
+            session_id="s-parallel",
+            message="Check status of 12675 and 12679",
+        )
+        elapsed = time.perf_counter() - t0
+    finally:
+        await nemotron.aclose()
+
+    assert captured_payloads[0]["parallel_tool_calls"] is True
+    assert max_in_flight == 2
+    assert elapsed < 0.15
+    assert res.tools_used == ["get_train_live_status", "get_train_live_status"]

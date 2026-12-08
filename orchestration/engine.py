@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ class OrchestratorResponse:
     tools_used: list[str] | None = None
     display_response: str = ""
     spoken_response: str = ""
+    reasoning: str = ""
 
     def __post_init__(self) -> None:
         if not self.display_response:
@@ -178,6 +180,7 @@ class RailwayOrchestrator:
         ]
 
         tools_used: list[str] = []
+        reasoning_steps: list[str] = []
         structured_data: dict[str, Any] | None = None
         requires_clarification = False
 
@@ -187,15 +190,20 @@ class RailwayOrchestrator:
                     messages=llm_messages,
                     tools=openai_tools or None,
                 )
+                if turn.reasoning:
+                    reasoning_steps.append(turn.reasoning)
 
                 if not turn.tool_calls:
-                    raw_final = (
-                        turn.content
-                        or "I am sorry, I could not process that request. Please try again."
-                    )
+                    if turn.content:
+                        raw_final = turn.content
+                    elif structured_data is not None:
+                        raw_final = ""
+                    else:
+                        raw_final = "I am sorry, I could not process that request. Please try again."
                     # Guarantee non-English responses never slip into English after tool calls
                     if (
-                        active_lang
+                        raw_final
+                        and active_lang
                         and not active_lang.lower().startswith("en")
                         and detect_indic_language(raw_final) is None
                     ):
@@ -243,6 +251,7 @@ class RailwayOrchestrator:
                         requires_clarification=requires_clarification,
                         data=structured_data,
                         tools_used=tools_used,
+                        reasoning="\n\n".join(reasoning_steps),
                     )
 
                 # Append assistant tool-call turn
@@ -264,20 +273,33 @@ class RailwayOrchestrator:
                     }
                 )
 
-                for tc in turn.tool_calls:
-                    tool_payload, clarify, card_data = await self._execute_single_tool(
-                        session=session,
-                        tool_name=tc.name,
-                        raw_args=tc.arguments,
-                        today_ist=today_ist,
+                tool_results = await asyncio.gather(
+                    *(
+                        self._execute_single_tool(
+                            session=session,
+                            tool_name=tc.name,
+                            raw_args=tc.arguments,
+                            today_ist=today_ist,
+                        )
+                        for tc in turn.tool_calls
                     )
+                )
+
+                for tc, (tool_payload, clarify, card_data) in zip(
+                    turn.tool_calls, tool_results
+                ):
                     tools_used.append(tc.name)
                     if tc.name == "get_train_live_status" and tool_payload.get("status") == "success":
                         requires_clarification = False
                     elif clarify:
                         requires_clarification = True
                     if card_data is not None:
-                        structured_data = card_data
+                        if (
+                            structured_data is None
+                            or structured_data.get("type") != "live_status"
+                            or card_data.get("type") == "live_status"
+                        ):
+                            structured_data = card_data
 
                     if active_lang and not active_lang.lower().startswith("en"):
                         tool_payload["reply_language"] = active_lang
@@ -407,6 +429,63 @@ class RailwayOrchestrator:
                 {"status": "success", "ambiguous": ambiguous, "stations": stations},
                 ambiguous,
                 {"type": "station_options", "stations": stations} if ambiguous else None,
+            )
+
+        if tool_name == "search_train":
+            trains = [
+                {k: v for k, v in tr.items() if k != "raw"}
+                for tr in (data.get("trains") or [])
+            ]
+            if (
+                self._translate is not None
+                and session.language_code
+                and not session.language_code.lower().startswith("en")
+                and trains
+            ):
+                trains = await self._translate.localize_trains(
+                    trains, target_language_code=session.language_code
+                )
+            if len(trains) == 1:
+                session.selected_train = trains[0]
+                session.pending_clarification = None
+                session.conversation_stage = "train_selected"
+                instruction = (
+                    "Found the matching train. If the passenger asked for its live status, "
+                    "location, delay, or platform, immediately call get_train_live_status "
+                    "with its train_number."
+                )
+                return (
+                    {
+                        "status": "success",
+                        "ambiguous": False,
+                        "trains": trains,
+                        "instruction": instruction,
+                    },
+                    False,
+                    None,
+                )
+            if len(trains) > 1:
+                session.candidate_trains = trains
+                instruction = (
+                    "Multiple matching trains found (often outbound from CBE vs inbound to CBE). "
+                    "If the passenger's query makes the direction clear (e.g. leaving from CBE vs "
+                    "arriving at CBE, or toward a specific destination), pick the matching train_number "
+                    "and immediately call get_train_live_status. Otherwise, ask which train/direction they mean."
+                )
+                return (
+                    {
+                        "status": "success",
+                        "ambiguous": True,
+                        "trains": trains,
+                        "instruction": instruction,
+                    },
+                    False,
+                    {"type": "train_options", "trains": trains},
+                )
+            return (
+                {"status": "success", "ambiguous": False, "trains": []},
+                False,
+                None,
             )
 
         if tool_name == "search_trains_between_stations":

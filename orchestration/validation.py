@@ -13,6 +13,7 @@ from railway_mcp.schemas.inputs import (
     GetStationBoardInput,
     GetTrainLiveStatusInput,
     SearchStationInput,
+    SearchTrainInput,
     SearchTrainsBetweenStationsInput,
 )
 from railway_mcp.schemas.outputs import PlatformValidationResult
@@ -48,6 +49,10 @@ def validate_tool_arguments(
             parsed = SearchStationInput(**args)
             return parsed.model_dump()
 
+        if tool_name == "search_train":
+            parsed = SearchTrainInput(**args)
+            return parsed.model_dump()
+
         if tool_name == "search_trains_between_stations":
             if _is_blank_or_null(args.get("from_station")):
                 args["from_station"] = default_origin
@@ -63,7 +68,9 @@ def validate_tool_arguments(
             return parsed.model_dump()
 
         if tool_name == "get_train_live_status":
-            if _is_blank_or_null(args.get("journey_date")):
+            if _is_blank_or_null(args.get("journey_date")) or (
+                default_date and str(args.get("journey_date")).strip() == default_date
+            ):
                 args["journey_date"] = None
             parsed = GetTrainLiveStatusInput(**args)
             return parsed.model_dump(exclude_none=True)
