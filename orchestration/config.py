@@ -32,8 +32,8 @@ class OrchestratorSettings:
     """Server-side configuration for Nemotron, MCP client, Sarvam TTS, and sessions."""
 
     nvidia_api_key: str | None = field(default=None, repr=False)
-    nvidia_base_url: str = "https://api.vachana.ai/v1"
-    nvidia_model: str = "evon-v3.5"
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     nvidia_timeout_seconds: float = 30.0
     mcp_server_url: str = "http://127.0.0.1:8001/mcp"
     mcp_auth_token: str | None = field(default=None, repr=False)
@@ -85,32 +85,33 @@ class OrchestratorSettings:
         tz_name = (os.getenv("RAILWAY_TIMEZONE") or "Asia/Kolkata").strip()
         ZoneInfo(tz_name)
 
-        gnani_key = (os.getenv("GNANI_API_KEY") or "").strip() or None
+        openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip() or None
         nvidia_key = (os.getenv("NVIDIA_API_KEY") or "").strip() or None
-        if gnani_key:
-            llm_api_key = gnani_key
+        if openrouter_key:
+            llm_api_key = openrouter_key
             llm_base_url = (
-                os.getenv("GNANI_BASE_URL") or "https://api.vachana.ai/v1"
+                os.getenv("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1"
             ).strip().rstrip("/")
-            llm_model = (os.getenv("GNANI_MODEL") or "evon-v3.5").strip()
+            llm_model = (
+                os.getenv("OPENROUTER_MODEL") or "openai/gpt-oss-120b"
+            ).strip()
             llm_timeout = _parse_float(
-                os.getenv("GNANI_TIMEOUT_SECONDS") or os.getenv("NVIDIA_TIMEOUT_SECONDS"),
+                os.getenv("OPENROUTER_TIMEOUT_SECONDS")
+                or os.getenv("NVIDIA_TIMEOUT_SECONDS"),
                 30.0,
             )
         else:
             llm_api_key = nvidia_key
             llm_base_url = (
                 os.getenv("NVIDIA_BASE_URL")
-                or os.getenv("GNANI_BASE_URL")
                 or "https://integrate.api.nvidia.com/v1"
             ).strip().rstrip("/")
             llm_model = (
                 os.getenv("NVIDIA_MODEL")
-                or os.getenv("GNANI_MODEL")
                 or "nvidia/nemotron-3.5-lightning-30b-a3b"
             ).strip()
             llm_timeout = _parse_float(
-                os.getenv("GNANI_TIMEOUT_SECONDS") or os.getenv("NVIDIA_TIMEOUT_SECONDS"),
+                os.getenv("NVIDIA_TIMEOUT_SECONDS"),
                 30.0,
             )
 

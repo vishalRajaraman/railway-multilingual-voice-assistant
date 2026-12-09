@@ -137,6 +137,8 @@ class NemotronClient:
         }
         if "nvidia.com" in self._settings.nvidia_base_url:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
+        elif "openrouter.ai" in self._settings.nvidia_base_url:
+            payload["reasoning"] = {"effort": "low", "exclude": True}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -147,8 +149,8 @@ class NemotronClient:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-        if "vachana.ai" in self._settings.nvidia_base_url:
-            headers["X-API-Key-ID"] = self._settings.nvidia_api_key
+        if "openrouter.ai" in self._settings.nvidia_base_url:
+            headers["X-Title"] = "Railway Multilingual Voice Assistant"
 
         attempt = 0
         last_error: NemotronClientError | None = None
