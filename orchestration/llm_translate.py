@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 from orchestration.nemotron_client import NemotronClient, NemotronClientError
@@ -24,6 +25,37 @@ _LANG_DISPLAY = {
     "pa-IN": "Punjabi",
     "od-IN": "Odia",
 }
+
+
+_SCRIPT_RANGES: dict[str, tuple[int, int]] = {
+    "ta-IN": (0x0B80, 0x0BFF),
+    "hi-IN": (0x0900, 0x097F),
+    "mr-IN": (0x0900, 0x097F),
+    "te-IN": (0x0C00, 0x0C7F),
+    "kn-IN": (0x0C80, 0x0CFF),
+    "ml-IN": (0x0D00, 0x0D7F),
+    "bn-IN": (0x0980, 0x09FF),
+    "gu-IN": (0x0A80, 0x0AFF),
+    "pa-IN": (0x0A00, 0x0A7F),
+    "od-IN": (0x0B00, 0x0B7F),
+}
+
+_FOREIGN_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u0400-\u04FF\u4E00-\u9FFF]")
+
+
+def _is_clean_target_script(text: str, target_lang: str) -> bool:
+    """Reject outputs containing Arabic/Urdu, Cyrillic, CJK, or wrong Indic scripts."""
+    if _FOREIGN_SCRIPT_RE.search(text):
+        return False
+    expected = _SCRIPT_RANGES.get(target_lang)
+    if not expected:
+        return True
+    lo, hi = expected
+    for ch in text:
+        code = ord(ch)
+        if code > 0x024F and not (lo <= code <= hi):
+            return False
+    return True
 
 
 class LLMTranslateClient:
@@ -64,9 +96,11 @@ class LLMTranslateClient:
         if missing:
             lang_name = _LANG_DISPLAY.get(target_lang, target_lang)
             prompt = (
-                f"Transliterate these Indian Railway station/train names into pure {lang_name} script. "
+                f"Transliterate these Indian Railway station/train names into PURE {lang_name} script ONLY. "
+                f"Every non-digit character MUST be in the {lang_name} script — NEVER output Arabic, Urdu, "
+                "Persian, Hindi/Devanagari (unless target is Hindi/Marathi), or any other foreign script characters. "
                 "Keep proper nouns phonetic (e.g. in Tamil: 'Vande Bharat' -> 'வந்தே பாரத்', "
-                "'Express' -> 'எக்ஸ்பிரஸ்', 'Junction' -> 'சந்திப்பு', 'SF' -> 'எஸ்எஃப்'). "
+                "'Garib Rath' -> 'கரீப் ரத்', 'Express' -> 'எக்ஸ்பிரஸ்', 'Junction' -> 'சந்திப்பு', 'SF' -> 'எஸ்எஃப்'). "
                 "Return ONLY a JSON object mapping each input string exactly to its transliterated string."
             )
             try:
@@ -90,7 +124,10 @@ class LLMTranslateClient:
                             cleaned = val.strip()
                             if target_lang == "ta-IN":
                                 cleaned = cleaned.replace("வண்டி பாரத்", "வந்தே பாரத்")
-                            self._cache[(prep.lower(), target_lang)] = cleaned
+                            if _is_clean_target_script(cleaned, target_lang):
+                                self._cache[(prep.lower(), target_lang)] = cleaned
+                            else:
+                                logger.warning("llm_transliterate_foreign_script_rejected raw=%r out=%r", prep, cleaned)
             except (NemotronClientError, ValueError, TypeError) as exc:
                 logger.warning("llm_transliterate_failed detail=%s", exc)
 
