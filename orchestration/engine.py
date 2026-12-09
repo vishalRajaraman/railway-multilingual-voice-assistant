@@ -468,7 +468,16 @@ class RailwayOrchestrator:
             elif ambiguous:
                 session.pending_clarification = "select_station"
             return (
-                {"status": "success", "ambiguous": ambiguous, "stations": stations},
+                {
+                    "status": "success",
+                    "ambiguous": ambiguous,
+                    "stations": stations,
+                    "instruction": (
+                        "ONLY ask the passenger which station they want if they did NOT name a specific train. "
+                        "If they already named a specific train (e.g. Vande Bharat, Kovai, Cheran, Shatabdi), "
+                        "do NOT ask about stations — call search_train with that train name immediately."
+                    ),
+                },
                 ambiguous,
                 {"type": "station_options", "stations": stations} if ambiguous else None,
             )

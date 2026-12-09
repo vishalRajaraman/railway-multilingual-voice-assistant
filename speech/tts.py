@@ -60,6 +60,11 @@ def clean_text_for_speech(text: str, *, max_chars: int = 500) -> str:
     cleaned = re.sub(r"\bSF\b", "Superfast", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bSPL\b", "Special", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[*_`#>]+", "", cleaned)
+    # Prevent Sarvam Tamil TTS from reading "6:00 மணிக்கு" as "aaru maniku maniku"
+    cleaned = re.sub(r"\b(\d{1,2}):00\s+(மணிக்கு|மணி)\b", r"\1 \2", cleaned)
+    # Collapse duplicate punctuation like ":." or ".."
+    cleaned = re.sub(r":+\s*[.,]+", ". ", cleaned)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned)
     # Add natural speech pauses at line breaks, colons (not times like 11:50), semicolons, and dashes
     cleaned = re.sub(r"(?<![.!?।,])\s*\n+\s*", ". ", cleaned)
     cleaned = re.sub(r":\s+", ", ", cleaned)
