@@ -21,8 +21,8 @@ from orchestration.config import OrchestratorSettings
 from orchestration.engine import RailwayOrchestrator
 from orchestration.mcp_client import RailwayMCPClient
 from orchestration.nemotron_client import NemotronClient
+from orchestration.llm_translate import LLMTranslateClient
 from orchestration.session_store import SessionStore
-from speech.translate import SarvamTranslateClient
 from speech.tts import SarvamTTSClient, SarvamTTSError
 
 logging.basicConfig(
@@ -47,7 +47,7 @@ session_store = SessionStore(
 nemotron_client = NemotronClient(orchestrator_settings)
 mcp_client = RailwayMCPClient(orchestrator_settings)
 tts_client = SarvamTTSClient(orchestrator_settings)
-translate_client = SarvamTranslateClient(orchestrator_settings)
+translate_client = LLMTranslateClient(nemotron_client)
 stt_client = httpx.AsyncClient(
     timeout=httpx.Timeout(90.0),
     limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
@@ -69,7 +69,6 @@ async def lifespan(_app: FastAPI):
         await mcp_client.aclose()
         await nemotron_client.aclose()
         await tts_client.aclose()
-        await translate_client.aclose()
         await stt_client.aclose()
 
 

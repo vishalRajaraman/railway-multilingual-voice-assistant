@@ -53,6 +53,7 @@ class TTSResult:
 def clean_text_for_speech(text: str, *, max_chars: int = 500) -> str:
     """Strip markdown, station-code brackets, list numbers, and add natural TTS pauses."""
     cleaned = (text or "").replace("→", " to ").replace("≈", "about ").replace("\u25cc", "")
+    cleaned = cleaned.replace("வண்டி பாரத்", "வந்தே பாரத்")
     cleaned = re.sub(r"\s*\([A-Z0-9]{2,6}\)", "", cleaned)
     cleaned = re.sub(r"(?:^|\n)\s*\d+[.)]\s+", ". ", cleaned)
     cleaned = re.sub(r"\bJn\.?", "Junction", cleaned, flags=re.IGNORECASE)
@@ -67,6 +68,7 @@ def clean_text_for_speech(text: str, *, max_chars: int = 500) -> str:
     cleaned = re.sub(r"\.{2,}", ".", cleaned)
     # Add natural speech pauses at line breaks, colons (not times like 11:50), semicolons, and dashes
     cleaned = re.sub(r"(?<![.!?।,])\s*\n+\s*", ". ", cleaned)
+    cleaned = re.sub(r"\b(AM|PM)\s+(?=[^\d.,!?।])", r"\1, ", cleaned)
     cleaned = re.sub(r":\s+", ", ", cleaned)
     cleaned = re.sub(r";\s*", ", ", cleaned)
     cleaned = re.sub(r"\s+[–—]\s+", ", ", cleaned)

@@ -95,6 +95,8 @@ class SarvamTranslateClient:
                 translated = data.get("translated_text")
                 if isinstance(translated, str) and translated.strip():
                     cleaned = translated.strip()
+                    if target_lang == "ta-IN":
+                        cleaned = cleaned.replace("வண்டி பாரத்", "வந்தே பாரத்")
                     self._cache[cache_key] = cleaned
                     return cleaned
         except (httpx.RequestError, ValueError) as exc:

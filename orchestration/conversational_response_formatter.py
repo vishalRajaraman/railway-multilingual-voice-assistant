@@ -264,6 +264,10 @@ def _short_lang(language_code: str | None) -> str:
     return language_code.strip().split("-")[0].lower() or "en"
 
 
+def _normalize_tamil_terms(text: str) -> str:
+    return text.replace("வண்டி பாரத்", "வந்தே பாரத்")
+
+
 def detect_indic_language(text: str) -> str | None:
     """Detect Indic script in text so non-English replies are never overwritten with English."""
     for ch in text or "":
