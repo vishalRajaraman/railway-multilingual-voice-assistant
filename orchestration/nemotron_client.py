@@ -136,7 +136,11 @@ class NemotronClient:
             "max_tokens": max_tokens,
         }
         if "nvidia.com" in self._settings.nvidia_base_url:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            model_lower = self._settings.nvidia_model.lower()
+            if "mistral" in model_lower or "step-" in model_lower:
+                payload["reasoning_effort"] = "low"
+            else:
+                payload["chat_template_kwargs"] = {"enable_thinking": False}
         elif "openrouter.ai" in self._settings.nvidia_base_url:
             payload["reasoning"] = {"effort": "low", "exclude": True}
         if tools:

@@ -759,3 +759,173 @@ async def test_18_parallel_tool_calls_execute_concurrently():
     assert max_in_flight == 2
     assert elapsed < 0.15
     assert res.tools_used == ["get_train_live_status", "get_train_live_status"]
+
+
+@pytest.mark.asyncio
+async def test_19_local_train_name_falls_back_to_resolver_llm() -> None:
+    """When search_train returns 0 matches, resolver_llm resolves local train names via 550B."""
+    import json
+
+    search_queries: list[str] = []
+    resolver_payloads: list[dict[str, Any]] = []
+
+    class KambanMCP:
+        async def list_tools(self) -> list[DiscoveredTool]:
+            return [
+                DiscoveredTool(
+                    name="search_train",
+                    description="Search train by name or number",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+                        "required": ["query"],
+                    },
+                ),
+                DiscoveredTool(
+                    name="get_train_live_status",
+                    description="Live status",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"train_number": {"type": "string"}},
+                        "required": ["train_number"],
+                    },
+                ),
+            ]
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            if name == "search_train":
+                q = str(arguments.get("query") or "")
+                search_queries.append(q)
+                if q == "16175":
+                    return {
+                        "status": "success",
+                        "data": {
+                            "trains": [
+                                {"train_number": "16175", "train_name": "Kamban Express"}
+                            ]
+                        },
+                    }
+                return {"status": "success", "data": {"trains": []}}
+            if name == "get_train_live_status":
+                return {
+                    "status": "success",
+                    "data": {
+                        "train_number": arguments.get("train_number"),
+                        "train_name": "Kamban Express",
+                        "current_station": "Mayiladuthurai Jn",
+                        "delay_minutes": 0,
+                        "status": "On Time",
+                    },
+                }
+            raise AssertionError(f"Unexpected tool {name}")
+
+    primary_calls = 0
+
+    def primary_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal primary_calls
+        primary_calls += 1
+        if primary_calls == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_search_kamban",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "search_train",
+                                            "arguments": json.dumps({"query": "Kamban", "limit": 5}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        if primary_calls == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_live_16175",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_train_live_status",
+                                            "arguments": json.dumps({"train_number": "16175"}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Kamban Express (16175) is on time."}}]},
+        )
+
+    def resolver_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        resolver_payloads.append(payload)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"train_numbers": ["16175"], "official_name": "Kamban Express"}',
+                        }
+                    }
+                ]
+            },
+        )
+
+    nemotron = NemotronClient(
+        OrchestratorSettings(nvidia_api_key="test-key"),
+        transport=httpx.MockTransport(primary_handler),
+    )
+    resolver_llm = NemotronClient(
+        OrchestratorSettings(
+            nvidia_api_key="test-key",
+            nvidia_base_url="https://integrate.api.nvidia.com/v1",
+            nvidia_model="nvidia/nemotron-3-ultra-550b-a55b",
+        ),
+        transport=httpx.MockTransport(resolver_handler),
+    )
+    store = SessionStore()
+    orch = RailwayOrchestrator(
+        OrchestratorSettings(),
+        nemotron=nemotron,
+        mcp_client=KambanMCP(),  # type: ignore[arg-type]
+        session_store=store,
+        resolver_llm=resolver_llm,
+    )
+    try:
+        res = await orch.handle_message(
+            session_id="s-kamban",
+            message="Where is Kamban Express?",
+        )
+    finally:
+        await nemotron.aclose()
+        await resolver_llm.aclose()
+
+    assert search_queries == ["Kamban", "16175", "Kamban Express"]
+    assert len(resolver_payloads) == 1
+    assert resolver_payloads[0]["model"] == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert resolver_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert res.tools_used == ["search_train", "get_train_live_status"]
+    assert "16175" in res.response

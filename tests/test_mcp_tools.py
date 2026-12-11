@@ -78,3 +78,42 @@ def test_existing_frontend_and_speech_app_remain_intact():
     routes = {route.path for route in speech_to_text.app.routes}
     assert "/" in routes
     assert "/api/transcribe" in routes
+
+
+@pytest.mark.asyncio
+async def test_search_station_filters_unrelated_phonetic_matches_but_keeps_same_city(test_settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("q", "")
+        if q.lower() == "dehradun":
+            return json_response(
+                {
+                    "results": [
+                        {"station_code": "DDN", "station_name": "DEHRA DUN", "city": "Uttarakhand"},
+                        {"station_code": "DOS", "station_name": "DEHRI ON SON", "city": "Dehri"},
+                        {"station_code": "DEHR", "station_name": "DEHU ROAD", "city": "Pune"},
+                    ]
+                }
+            )
+        return json_response(
+            {
+                "results": [
+                    {"station_code": "MAS", "station_name": "MGR CHENNAI CTL", "city": "Chennai"},
+                    {"station_code": "MS", "station_name": "CHENNAI EGMORE", "city": "Chennai"},
+                    {"station_code": "TBM", "station_name": "TAMBARAM", "city": "Chennai"},
+                    {"station_code": "CHNN", "station_name": "CHANNAPATNA", "city": "Ramanagara"},
+                ]
+            }
+        )
+
+    client = make_mock_client(test_settings, handler)
+    mcp = create_mcp_server(test_settings, client=client)
+    try:
+        _c1, dehradun_res = await mcp.call_tool("search_station", {"query": "Dehradun", "limit": 5})
+        assert dehradun_res["data"]["ambiguous"] is False
+        assert [s["station_code"] for s in dehradun_res["data"]["stations"]] == ["DDN"]
+
+        _c2, chennai_res = await mcp.call_tool("search_station", {"query": "Chennai", "limit": 5})
+        assert chennai_res["data"]["ambiguous"] is True
+        assert [s["station_code"] for s in chennai_res["data"]["stations"]] == ["MAS", "MS", "TBM"]
+    finally:
+        await client.aclose()

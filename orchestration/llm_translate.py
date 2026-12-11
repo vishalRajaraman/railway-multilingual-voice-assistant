@@ -53,7 +53,8 @@ def _is_clean_target_script(text: str, target_lang: str) -> bool:
     lo, hi = expected
     for ch in text:
         code = ord(ch)
-        if code > 0x024F and not (lo <= code <= hi):
+        # Allow ASCII/Latin-extended, General Punctuation (ZWNJ/ZWJ/dashes/quotes), and target script
+        if code > 0x024F and not (0x2000 <= code <= 0x206F) and not (lo <= code <= hi):
             return False
     return True
 
@@ -111,12 +112,13 @@ class LLMTranslateClient:
                     ],
                     tools=None,
                     temperature=0.0,
-                    max_tokens=512,
+                    max_tokens=1536,
                 )
                 text = (turn.content or "").strip()
-                if text.startswith("```"):
-                    text = text.strip("`").lstrip("json").strip()
-                parsed = json.loads(text)
+                match = re.search(r"\{.*\}", text, re.DOTALL)
+                if match:
+                    text = match.group(0)
+                parsed = json.loads(text) if text else None
                 if isinstance(parsed, dict):
                     for prep in missing:
                         val = parsed.get(prep)

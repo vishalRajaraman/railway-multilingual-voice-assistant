@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlencode
 
@@ -47,7 +48,34 @@ session_store = SessionStore(
 nemotron_client = NemotronClient(orchestrator_settings)
 mcp_client = RailwayMCPClient(orchestrator_settings)
 tts_client = SarvamTTSClient(orchestrator_settings)
-translate_client = LLMTranslateClient(nemotron_client)
+if orchestrator_settings.openrouter_api_key:
+    transliterate_llm = NemotronClient(
+        replace(
+            orchestrator_settings,
+            nvidia_api_key=orchestrator_settings.openrouter_api_key,
+            nvidia_base_url=orchestrator_settings.openrouter_base_url,
+            nvidia_model=orchestrator_settings.openrouter_model,
+            nvidia_timeout_seconds=orchestrator_settings.openrouter_timeout_seconds,
+        )
+    )
+else:
+    transliterate_llm = nemotron_client
+translate_client = LLMTranslateClient(transliterate_llm)
+if orchestrator_settings.nvidia_api_key and (
+    orchestrator_settings.nvidia_model != orchestrator_settings.resolver_model
+    or "nvidia.com" not in orchestrator_settings.nvidia_base_url
+):
+    resolver_llm = NemotronClient(
+        replace(
+            orchestrator_settings,
+            nvidia_base_url="https://integrate.api.nvidia.com/v1",
+            nvidia_model=orchestrator_settings.resolver_model,
+        )
+    )
+elif orchestrator_settings.nvidia_api_key:
+    resolver_llm = nemotron_client
+else:
+    resolver_llm = None
 stt_client = httpx.AsyncClient(
     timeout=httpx.Timeout(90.0),
     limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
@@ -58,6 +86,7 @@ orchestrator = RailwayOrchestrator(
     mcp_client=mcp_client,
     session_store=session_store,
     translate_client=translate_client,
+    resolver_llm=resolver_llm,
 )
 
 
@@ -68,6 +97,10 @@ async def lifespan(_app: FastAPI):
     finally:
         await mcp_client.aclose()
         await nemotron_client.aclose()
+        if transliterate_llm is not nemotron_client:
+            await transliterate_llm.aclose()
+        if resolver_llm is not None and resolver_llm is not nemotron_client:
+            await resolver_llm.aclose()
         await tts_client.aclose()
         await stt_client.aclose()
 

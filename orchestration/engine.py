@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -62,12 +63,160 @@ class RailwayOrchestrator:
         mcp_client: RailwayMCPClient,
         session_store: SessionStore,
         translate_client: Any = None,
+        resolver_llm: NemotronClient | None = None,
     ) -> None:
         self._settings = settings
         self._nemotron = nemotron
         self._mcp = mcp_client
         self._sessions = session_store
         self._translate = translate_client
+        self._resolver_llm = resolver_llm
+
+    async def _resolve_local_train_name(
+        self,
+        *,
+        query: str,
+        session: PassengerSession,
+    ) -> list[dict[str, Any]]:
+        """Resolve a local/colloquial or misspelled train name via Nemotron 550B and verify on RailCore."""
+        cleaned_query = (query or "").strip()
+        if not cleaned_query or self._resolver_llm is None:
+            return []
+
+        context_lines: list[str] = []
+        if session.origin_station:
+            if isinstance(session.origin_station, dict):
+                context_lines.append(
+                    f"Origin station: {session.origin_station.get('station_name') or ''} "
+                    f"({session.origin_station.get('station_code') or ''})"
+                )
+            else:
+                context_lines.append(f"Origin station: {session.origin_station}")
+        if session.destination_station:
+            if isinstance(session.destination_station, dict):
+                context_lines.append(
+                    f"Destination station: {session.destination_station.get('station_name') or ''} "
+                    f"({session.destination_station.get('station_code') or ''})"
+                )
+            else:
+                context_lines.append(f"Destination station: {session.destination_station}")
+        if session.selected_train:
+            if isinstance(session.selected_train, dict):
+                context_lines.append(
+                    f"Previously selected train: {session.selected_train.get('train_number') or ''} "
+                    f"{session.selected_train.get('train_name') or ''}"
+                )
+            else:
+                context_lines.append(f"Previously selected train: {session.selected_train}")
+
+        recent_msgs = session.messages[-6:] if session.messages else []
+        for msg in recent_msgs:
+            role = msg.get("role", "user")
+            content = str(msg.get("content") or "").strip()
+            if content:
+                context_lines.append(f"{role}: {content}")
+
+        context_block = "\n".join(context_lines) if context_lines else "None"
+
+        system_prompt = (
+            "You are an Indian Railways train-name resolver. "
+            "Passengers often use local, colloquial, regional, or speech-to-text misspelled train names "
+            "(for example, 'Kamban Express' -> Kamban Express / 16175 or 16176, 'Kovai' -> Kovai Express 12675/12676). "
+            "Given the passenger's query and conversation context, identify the official Indian Railways train number(s) "
+            "and official train name. "
+            'Return ONLY valid JSON with keys: {"train_numbers": ["12345"], "official_name": "..."}. '
+            "If unknown, return {\"train_numbers\": [], \"official_name\": \"\"}."
+        )
+        user_prompt = (
+            f"Local/colloquial train query: {cleaned_query}\n"
+            f"Conversation context:\n{context_block}"
+        )
+
+        try:
+            turn = await self._resolver_llm.chat_completion(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                tools=None,
+                temperature=0.0,
+                max_tokens=256,
+            )
+        except Exception as exc:
+            logger.warning(
+                "local_train_resolver_failed query=%r error=%s",
+                cleaned_query,
+                exc,
+            )
+            return []
+
+        raw_text = (turn.content or "").strip()
+        match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+        if not match:
+            logger.warning("local_train_resolver_no_json query=%r raw=%r", cleaned_query, raw_text[:200])
+            return []
+
+        try:
+            parsed = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            logger.warning("local_train_resolver_bad_json query=%r raw=%r", cleaned_query, raw_text[:200])
+            return []
+
+        train_numbers: list[str] = []
+        for item in parsed.get("train_numbers") or []:
+            digits = re.sub(r"\D", "", str(item))
+            if len(digits) == 5 and digits not in train_numbers:
+                train_numbers.append(digits)
+
+        official_name = str(parsed.get("official_name") or "").strip()
+
+        candidates: list[str] = list(train_numbers[:3])
+        if official_name and official_name.lower() != cleaned_query.lower() and official_name not in candidates:
+            candidates.append(official_name)
+
+        if not candidates:
+            return []
+
+        logger.info(
+            "local_train_resolver_candidates query=%r train_numbers=%s official_name=%r",
+            cleaned_query,
+            train_numbers,
+            official_name,
+        )
+
+        results = await asyncio.gather(
+            *(self._mcp.call_tool("search_train", {"query": cand, "limit": 5}) for cand in candidates),
+            return_exceptions=True,
+        )
+
+        verified_trains: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for res in results:
+            if isinstance(res, Exception) or not isinstance(res, dict):
+                continue
+            if res.get("status") != "success":
+                continue
+            res_data = res.get("data") or {}
+            for tr in res_data.get("trains") or []:
+                norm = {k: v for k, v in tr.items() if k != "raw"}
+                key = str(norm.get("train_number") or norm.get("train_name") or "").strip()
+                if key and key not in seen_keys:
+                    seen_keys.add(key)
+                    verified_trains.append(norm)
+
+        if verified_trains:
+            return verified_trains
+
+        if train_numbers:
+            return [
+                {
+                    "train_number": tn,
+                    "train_name": official_name or cleaned_query,
+                }
+                for tn in train_numbers[:3]
+            ]
+
+        return []
 
     async def handle_message(
         self,
@@ -181,6 +330,7 @@ class RailwayOrchestrator:
 
         tools_used: list[str] = []
         reasoning_steps: list[str] = []
+        localize_tasks: list[asyncio.Task[None]] = []
         structured_data: dict[str, Any] | None = None
         requires_clarification = False
 
@@ -194,6 +344,9 @@ class RailwayOrchestrator:
                     reasoning_steps.append(turn.reasoning)
 
                 if not turn.tool_calls:
+                    if localize_tasks:
+                        await asyncio.gather(*localize_tasks, return_exceptions=True)
+                        localize_tasks.clear()
                     if turn.content:
                         raw_final = turn.content
                     elif structured_data is not None:
@@ -280,6 +433,7 @@ class RailwayOrchestrator:
                             tool_name=tc.name,
                             raw_args=tc.arguments,
                             today_ist=today_ist,
+                            localize_tasks=localize_tasks,
                         )
                         for tc in turn.tool_calls
                     )
@@ -318,6 +472,9 @@ class RailwayOrchestrator:
                 messages=llm_messages,
                 tools=None,
             )
+            if localize_tasks:
+                await asyncio.gather(*localize_tasks, return_exceptions=True)
+                localize_tasks.clear()
             if final_turn.reasoning:
                 reasoning_steps.append(final_turn.reasoning)
             raw_final = final_turn.content or (
@@ -385,6 +542,65 @@ class RailwayOrchestrator:
                 tools_used=tools_used,
             )
 
+    async def _localize_card_in_background(
+        self,
+        *,
+        card_data: dict[str, Any] | None,
+        language_code: str,
+        session: PassengerSession,
+        target_key: str,
+        kind: str,
+    ) -> None:
+        """Populate localized_* fields on card_data concurrently while main LLM runs."""
+        if self._translate is None or not card_data:
+            return
+        if kind == "stations":
+            items = card_data.get(target_key) or []
+            if items:
+                localized = await self._translate.localize_stations(
+                    items, target_language_code=language_code
+                )
+                card_data[target_key] = localized
+                session.candidate_stations = localized
+        elif kind == "trains":
+            items = card_data.get(target_key) or []
+            if items:
+                localized = await self._translate.localize_trains(
+                    items, target_language_code=language_code
+                )
+                card_data[target_key] = localized
+                if card_data.get("type") == "train_options":
+                    session.candidate_trains = localized
+        elif kind == "live_status":
+            summary = card_data.get(target_key)
+            if isinstance(summary, dict) and summary.get("ok"):
+                t_name = str(summary.get("train_name") or "").strip()
+                c_name = str(summary.get("current_station_name") or "").strip()
+                t_coro = (
+                    self._translate.translate_station_name(
+                        t_name, target_language_code=language_code
+                    )
+                    if t_name
+                    else None
+                )
+                c_coro = (
+                    self._translate.translate_station_name(
+                        c_name, target_language_code=language_code
+                    )
+                    if c_name
+                    else None
+                )
+                if t_coro and c_coro:
+                    loc_t, loc_c = await asyncio.gather(t_coro, c_coro)
+                    summary["localized_train_name"] = loc_t
+                    summary["localized_current_station_name"] = loc_c
+                elif t_coro:
+                    summary["localized_train_name"] = await t_coro
+                elif c_coro:
+                    summary["localized_current_station_name"] = await c_coro
+                if session.selected_train and summary.get("localized_train_name"):
+                    session.selected_train["train_name"] = summary["localized_train_name"]
+
     async def _execute_single_tool(
         self,
         *,
@@ -392,6 +608,7 @@ class RailwayOrchestrator:
         tool_name: str,
         raw_args: dict[str, Any],
         today_ist: str,
+        localize_tasks: list[asyncio.Task[None]] | None = None,
     ) -> tuple[dict[str, Any], bool, dict[str, Any] | None]:
         """Validate args, invoke MCP, enforce freshness/ask-dont-pick, and update session."""
         try:
@@ -451,17 +668,33 @@ class RailwayOrchestrator:
                 {k: v for k, v in st.items() if k != "raw"}
                 for st in (data.get("stations") or [])
             ]
+            ambiguous = bool(data.get("ambiguous"))
+            card_data = {"type": "station_options", "stations": stations} if ambiguous else None
             if (
                 self._translate is not None
                 and session.language_code
                 and not session.language_code.lower().startswith("en")
                 and stations
             ):
-                stations = await self._translate.localize_stations(
-                    stations, target_language_code=session.language_code
-                )
+                if localize_tasks is not None and card_data is not None:
+                    localize_tasks.append(
+                        asyncio.create_task(
+                            self._localize_card_in_background(
+                                card_data=card_data,
+                                language_code=session.language_code,
+                                session=session,
+                                target_key="stations",
+                                kind="stations",
+                            )
+                        )
+                    )
+                elif localize_tasks is None:
+                    stations = await self._translate.localize_stations(
+                        stations, target_language_code=session.language_code
+                    )
+                    if card_data is not None:
+                        card_data["stations"] = stations
             session.candidate_stations = stations
-            ambiguous = bool(data.get("ambiguous"))
             if len(stations) == 1:
                 session.destination_station = stations[0].get("station_code")
                 session.pending_clarification = None
@@ -479,7 +712,7 @@ class RailwayOrchestrator:
                     ),
                 },
                 ambiguous,
-                {"type": "station_options", "stations": stations} if ambiguous else None,
+                card_data,
             )
 
         if tool_name == "search_train":
@@ -487,11 +720,17 @@ class RailwayOrchestrator:
                 {k: v for k, v in tr.items() if k != "raw"}
                 for tr in (data.get("trains") or [])
             ]
+            if not trains and self._resolver_llm is not None:
+                trains = await self._resolve_local_train_name(
+                    query=str(validated_args.get("query") or ""),
+                    session=session,
+                )
             if (
                 self._translate is not None
                 and session.language_code
                 and not session.language_code.lower().startswith("en")
                 and trains
+                and localize_tasks is None
             ):
                 trains = await self._translate.localize_trains(
                     trains, target_language_code=session.language_code
@@ -619,6 +858,7 @@ class RailwayOrchestrator:
                 self._translate is not None
                 and session.language_code
                 and not session.language_code.lower().startswith("en")
+                and localize_tasks is None
             ):
                 if trains:
                     trains = await self._translate.localize_trains(
@@ -632,6 +872,28 @@ class RailwayOrchestrator:
                     past_trains = await self._translate.localize_trains(
                         past_trains, target_language_code=session.language_code
                     )
+
+            def _maybe_bg_trains(card: dict[str, Any] | None) -> dict[str, Any] | None:
+                if (
+                    card is not None
+                    and localize_tasks is not None
+                    and self._translate is not None
+                    and session.language_code
+                    and not session.language_code.lower().startswith("en")
+                    and card.get("trains")
+                ):
+                    localize_tasks.append(
+                        asyncio.create_task(
+                            self._localize_card_in_background(
+                                card_data=card,
+                                language_code=session.language_code,
+                                session=session,
+                                target_key="trains",
+                                kind="trains",
+                            )
+                        )
+                    )
+                return card
 
             session.candidate_trains = trains
 
@@ -653,7 +915,7 @@ class RailwayOrchestrator:
                 return (
                     payload_later,
                     False,
-                    {"type": "later_trains", "trains": later_trains},
+                    _maybe_bg_trains({"type": "later_trains", "trains": later_trains}),
                 )
 
             if not trains and not later_trains and past_trains:
@@ -670,7 +932,7 @@ class RailwayOrchestrator:
                         "departed_earlier_today": past_trains,
                     },
                     False,
-                    {"type": "train_options", "trains": past_trains},
+                    _maybe_bg_trains({"type": "train_options", "trains": past_trains}),
                 )
 
             if not trains and not later_trains:
@@ -765,7 +1027,7 @@ class RailwayOrchestrator:
                 return (
                     multi_payload,
                     True,
-                    {"type": "train_options", "trains": trains},
+                    _maybe_bg_trains({"type": "train_options", "trains": trains}),
                 )
             if len(trains) == 1:
                 session.selected_train = trains[0]
@@ -777,7 +1039,7 @@ class RailwayOrchestrator:
             return (
                 single_payload,
                 False,
-                {"type": "train_options", "trains": trains} if trains else None,
+                _maybe_bg_trains({"type": "train_options", "trains": trains}) if trains else None,
             )
 
         if tool_name == "get_station_board":
@@ -785,15 +1047,30 @@ class RailwayOrchestrator:
                 {k: v for k, v in tr.items() if k != "raw"}
                 for tr in (data.get("trains") or [])
             ][:12]
+            card_data = {"type": "station_board", "station_code": data.get("station_code"), "trains": board_trains}
             if (
                 self._translate is not None
                 and session.language_code
                 and not session.language_code.lower().startswith("en")
                 and board_trains
             ):
-                board_trains = await self._translate.localize_trains(
-                    board_trains, target_language_code=session.language_code
-                )
+                if localize_tasks is not None:
+                    localize_tasks.append(
+                        asyncio.create_task(
+                            self._localize_card_in_background(
+                                card_data=card_data,
+                                language_code=session.language_code,
+                                session=session,
+                                target_key="trains",
+                                kind="trains",
+                            )
+                        )
+                    )
+                else:
+                    board_trains = await self._translate.localize_trains(
+                        board_trains, target_language_code=session.language_code
+                    )
+                    card_data["trains"] = board_trains
             return (
                 {
                     "status": "success",
@@ -802,7 +1079,7 @@ class RailwayOrchestrator:
                     "trains": board_trains,
                 },
                 False,
-                {"type": "station_board", "station_code": data.get("station_code"), "trains": board_trains},
+                card_data,
             )
 
         if tool_name == "get_train_live_status":
@@ -826,23 +1103,37 @@ class RailwayOrchestrator:
                 except MCPClientError:
                     pass
 
+            card_data = {"type": "live_status", "live_status": summary}
             if (
                 self._translate is not None
                 and session.language_code
                 and not session.language_code.lower().startswith("en")
                 and summary.get("ok")
             ):
-                if summary.get("train_name"):
-                    summary["localized_train_name"] = await self._translate.translate_station_name(
-                        str(summary["train_name"]), target_language_code=session.language_code
-                    )
-                if summary.get("current_station_name"):
-                    summary["localized_current_station_name"] = (
-                        await self._translate.translate_station_name(
-                            str(summary["current_station_name"]),
-                            target_language_code=session.language_code,
+                if localize_tasks is not None:
+                    localize_tasks.append(
+                        asyncio.create_task(
+                            self._localize_card_in_background(
+                                card_data=card_data,
+                                language_code=session.language_code,
+                                session=session,
+                                target_key="live_status",
+                                kind="live_status",
+                            )
                         )
                     )
+                else:
+                    if summary.get("train_name"):
+                        summary["localized_train_name"] = await self._translate.translate_station_name(
+                            str(summary["train_name"]), target_language_code=session.language_code
+                        )
+                    if summary.get("current_station_name"):
+                        summary["localized_current_station_name"] = (
+                            await self._translate.translate_station_name(
+                                str(summary["current_station_name"]),
+                                target_language_code=session.language_code,
+                            )
+                        )
 
             if summary.get("ok"):
                 session.selected_train = {
@@ -853,7 +1144,7 @@ class RailwayOrchestrator:
             return (
                 {"status": "success", "live_status": summary},
                 False,
-                {"type": "live_status", "live_status": summary},
+                card_data,
             )
 
         return result, False, None

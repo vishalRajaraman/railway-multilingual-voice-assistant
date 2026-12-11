@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import ValidationError
@@ -36,6 +37,53 @@ def _normalize_station(raw: dict[str, Any]) -> dict[str, Any]:
         "confidence": raw.get("confidence"),
         "raw": raw,
     }
+
+
+def _norm_station_text(value: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+
+
+def _filter_relevant_stations(
+    stations: list[dict[str, Any]],
+    query: str,
+) -> list[dict[str, Any]]:
+    """Keep stations in the queried city or exact station name/code, dropping unrelated phonetic matches."""
+    if len(stations) <= 1:
+        return stations
+
+    q_norm = _norm_station_text(query)
+    if not q_norm:
+        return stations
+
+    code_matches = [
+        st for st in stations if _norm_station_text(st.get("station_code")) == q_norm
+    ]
+    if code_matches:
+        return code_matches
+
+    city_matches = [
+        st
+        for st in stations
+        if st.get("city")
+        and (
+            _norm_station_text(st.get("city")) == q_norm
+            or (len(q_norm) >= 4 and q_norm in _norm_station_text(st.get("city")))
+        )
+    ]
+    if city_matches:
+        return city_matches
+
+    exact_name_matches = [
+        st
+        for st in stations
+        if _norm_station_text(st.get("station_name")) == q_norm
+        or _norm_station_text(st.get("display_name")) == q_norm
+        or any(_norm_station_text(alias) == q_norm for alias in (st.get("aliases") or []))
+    ]
+    if exact_name_matches:
+        return exact_name_matches
+
+    return stations
 
 
 async def run_search_station(
@@ -73,7 +121,10 @@ async def run_search_station(
         ).model_dump()
 
     raw_stations = _extract_station_list(resp.payload)
-    stations = [_normalize_station(item) for item in raw_stations]
+    stations = _filter_relevant_stations(
+        [_normalize_station(item) for item in raw_stations],
+        parsed.query,
+    )
 
     return MCPToolResult(
         tool=tool_name,
